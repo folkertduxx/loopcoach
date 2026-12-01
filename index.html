@@ -41,8 +41,37 @@ button{font:inherit;color:inherit}
 .wrap{max-width:560px;margin:0 auto;padding:0 18px}
 header{padding:calc(env(safe-area-inset-top) + 18px) 0 6px}
 .top{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.chip{appearance:none;border:0;display:inline-flex;align-items:center;gap:7px;background:var(--surf);border-radius:99px;padding:8px 13px;font-size:14px;font-weight:600;cursor:pointer;min-height:40px;white-space:nowrap}
-.chip i{width:9px;height:9px;border-radius:50%;display:inline-block}
+/* status: woord met kleur, klapt uit tot schaal */
+.htop{position:relative;min-height:52px;transition:min-height .38s cubic-bezier(.2,.8,.2,1)}
+.htop .ttl{max-width:calc(100% - var(--cw,120px) - 12px);transition:opacity .2s}
+.htop.open{min-height:98px}.htop.open .ttl{opacity:0;pointer-events:none}
+.rs{--sc:var(--normaal);position:absolute;right:0;top:6px;width:var(--cw,120px);height:40px;border-radius:20px;background:var(--surf);overflow:hidden;transition:width .38s cubic-bezier(.2,.8,.2,1),height .38s cubic-bezier(.2,.8,.2,1),border-radius .38s}
+.rs.open{width:100%;height:92px;border-radius:18px}
+.rs-tog{appearance:none;border:0;background:none;position:absolute;inset:0;width:100%;padding:0;text-align:left;cursor:pointer;border-radius:inherit}
+.rs-row{position:absolute;left:13px;top:0;height:40px;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.rs-main{display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:600}
+.rs-main i{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--sc);transition:background .3s}
+.rs-sc{font-size:14px;font-weight:700;color:var(--sc);font-variant-numeric:tabular-nums;opacity:0;transition:opacity .15s}
+.rs-sc small{font-size:12px;font-weight:600;color:var(--mute)}
+.rs-why{appearance:none;border:0;background:none;position:absolute;right:4px;top:0;height:40px;padding:0 10px;font-size:13px;font-weight:600;color:var(--acc);cursor:pointer;opacity:0;pointer-events:none;transition:opacity .15s}
+.rs-scale{position:absolute;left:13px;right:13px;top:46px;opacity:0;transition:opacity .15s}
+.rs.open .rs-sc,.rs.open .rs-why,.rs.open .rs-scale{opacity:1;transition:opacity .25s .16s}
+.rs.open .rs-why{pointer-events:auto}
+.rs-track{position:relative;display:flex;gap:4px}
+.rs-track i{flex:1;height:8px;border-radius:4px;transition:background .3s}
+.rs-track .t-moe{background:#fbe7e5}.rs-track .t-letop{background:#fdf1dc}.rs-track .t-normaal{background:var(--acc2)}.rs-track .t-fris{background:#e3f4ec}
+.rs-track i.on{background:var(--sc)}
+.rs-mk{position:absolute;top:-4px;left:0;width:16px;height:16px;border-radius:50%;background:#fff;border:3px solid var(--sc);transition:left .55s cubic-bezier(.2,.8,.2,1) .12s}
+.rs-labs{display:flex;gap:4px;margin-top:8px}
+.rs-labs span{flex:1;font-size:12px;font-weight:600;color:var(--mute)}
+.rs-labs span.on{color:var(--sc);font-weight:700}
+.rs-scale.static{position:relative;left:auto;right:auto;top:auto;opacity:1;display:block;margin:14px 0 6px}
+.rsp{padding:12px 0;border-top:1px solid var(--line)}
+.rsp .r{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:6px}
+.rsp .r b{font-weight:700}.rsp .r span{font-weight:700;font-variant-numeric:tabular-nums}
+.rsp .bar i{background:var(--acc)}
+.rsp.off .r b,.rsp.off .r span{color:var(--mute);font-weight:600}
+@media(prefers-reduced-motion:reduce){.htop,.htop *,.rs,.rs *{transition:none!important}}
 .view{display:none}.view.on{display:block}
 /* week strip */
 .strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:16px 0 18px}
@@ -74,7 +103,7 @@ header{padding:calc(env(safe-area-inset-top) + 18px) 0 6px}
 .btn.sec{background:var(--bg);color:var(--ink);border:1px solid var(--line)}
 .btn.txt{background:none;color:var(--acc);padding:0 6px}
 .btn:disabled{opacity:.5}
-.btn:focus-visible,.day:focus-visible,.chip:focus-visible,input:focus-visible,select:focus-visible,.fb button:focus-visible,.wk>button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btn:focus-visible,.day:focus-visible,.rs-tog:focus-visible,.rs-why:focus-visible,input:focus-visible,select:focus-visible,.fb button:focus-visible,.wk>button:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 .bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden}
 .bar i{display:block;height:100%;background:var(--acc);border-radius:99px}
 .prog{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:10px}
@@ -238,9 +267,15 @@ nav button.on{color:var(--acc)}
 <body>
 <div class="wrap">
   <header>
-    <div class="top">
-      <div><div class="mute sm" id="hdate">Vandaag</div><h1 id="htitle">Loopcoach</h1></div>
-      <button class="chip" id="rchip"><i id="rdot"></i><span id="rlabel">…</span></button>
+    <div class="htop" id="htop">
+      <div class="ttl"><div class="mute sm" id="hdate">Vandaag</div><h1 id="htitle">Loopcoach</h1></div>
+      <div class="rs" id="rs">
+        <button class="rs-tog" id="rchip" aria-expanded="false">
+          <span class="rs-row"><span class="rs-main" id="rmain"><i></i><span id="rlabel">…</span></span><span class="rs-sc" id="rscore"></span></span>
+          <span class="rs-scale" aria-hidden="true"><span class="rs-track" id="rtrack"><i class="t-moe"></i><i class="t-letop"></i><i class="t-normaal"></i><i class="t-fris"></i><b class="rs-mk" id="rmk"></b></span><span class="rs-labs" id="rlabs"><span>Moe</span><span>Let op</span><span>Normaal</span><span>Fris</span></span></span>
+        </button>
+        <button class="rs-why" id="rwhy" tabindex="-1" aria-hidden="true">Waarom ›</button>
+      </div>
     </div>
     <div id="msg"></div>
   </header>
@@ -427,7 +462,7 @@ async function loadLive() {
   const noThreshold = !!ss && !ss.threshold_pace;
   const all = (acts || []).map(mapAct).sort(byNewest);
   const runs = all.filter(a => a.cat === 'run');
-  const wellness = (well || []).map(x => ({date: x.id, ctl: x.ctl, atl: x.atl, hrv: x.hrv, rhr: x.restingHR}))
+  const wellness = (well || []).map(x => ({date: x.id, ctl: x.ctl, atl: x.atl, hrv: x.hrv, rhr: x.restingHR, sleepScore: x.sleepScore, sleepSecs: x.sleepSecs}))
     .sort((a,b) => a.date < b.date ? -1 : 1);
   const events = (evs || []).map(e => ({id: e.id, date: String(e.start_date_local || '').slice(0,10), name: e.name || ''}));
   return {acts: all, runs, wellness, events, noThreshold};
@@ -466,7 +501,7 @@ function demoData() {
       acts.push(A({id:'f'+i, date: ymd(d), time:'10:00', type:'Ride', cat:'fiets', name:'Rondje fietsen', km: min/60*26, min, hr: Math.round(128+rnd()*10), kcal: Math.round(min*9), elev: Math.round(min*1.5), load}));
     }
     ctl += (load-ctl)/42; atl += (load-atl)/7;
-    if (i <= 41) wellness.push({date: ymd(d), ctl: +ctl.toFixed(1), atl: +atl.toFixed(1), hrv: Math.round(52+rnd()*10), rhr: Math.round(49+rnd()*3)});
+    if (i <= 41) wellness.push({date: ymd(d), ctl: +ctl.toFixed(1), atl: +atl.toFixed(1), hrv: Math.round(52+rnd()*10), rhr: Math.round(49+rnd()*3), sleepScore: 66 + (i*37) % 23, sleepSecs: (6.4 + ((i*13) % 17)/10)*3600});
   }
   acts.sort(byNewest);
   return {acts, runs: acts.filter(a => a.cat === 'run'), wellness, events: []};
@@ -597,29 +632,66 @@ function toText(s) {
   }).join('\n\n');
 }
 
-/* ========== hoe fris ben je ========== */
+/* ========== hoe fris ben je: score 0-100, zoals Training Readiness van Garmin ==========
+   HRV 35, slaap 25, rusthartslag 20, gevoel 20 punten. Ontbreekt een onderdeel, dan tellen de
+   andere zwaarder. Vorm telt pas mee vanaf fitheid 15 en geeft alleen aftrek onder -20.
+   0-24 moe, 25-49 let op, 50-74 normaal, 75-100 fris. */
+const STATUS_ORDER = ['moe','letop','normaal','fris'];
+const STATUS_LABEL = {moe:'Moe', letop:'Let op', fris:'Fris', normaal:'Normaal', onbekend:'Nieuw'};
+const FORM_MIN_CTL = 15;
+const lerp = (x, P) => { if (x <= P[0][0]) return P[0][1]; for (let i = 1; i < P.length; i++) if (x <= P[i][0]) { const [x0,y0] = P[i-1], [x1,y1] = P[i]; return y0 + (y1-y0)*(x-x0)/(x1-x0); } return P[P.length-1][1]; };
+const nOk = a => a.filter(x => x != null && !isNaN(x) && x > 0).length;
+const signed = x => { const r = Math.round(x); return (r > 0 ? '+' : r < 0 ? '−' : '') + Math.abs(r); };
+const feelWord = a => a <= 3 ? 'heel licht' : a <= 4.5 ? 'licht' : a <= 6 ? 'goed' : a <= 8 ? 'zwaar' : 'heel zwaar';
+const bandOf = s => s >= 75 ? 'fris' : s >= 50 ? 'normaal' : s >= 25 ? 'letop' : 'moe';
 function readiness(W, runs) {
   const w = W.filter(x => x.ctl != null && x.atl != null), last = w[w.length-1];
-  const r = []; let t = 0, easyFeel = false, tsb = null;
+  const yday = ymd(addDays(midnight(), -1)), today = ymd(midnight());
+  const parts = [];
+  // HRV: gemiddelde van 7 dagen tegenover je normaal (28 dagen)
+  const h28 = W.slice(-28).map(x => x.hrv), hrv7 = mean(W.slice(-7).map(x => x.hrv)), hrv28 = mean(h28);
+  if (hrv7 && hrv28 && nOk(h28) >= 4) {
+    const d = (hrv7/hrv28 - 1)*100;
+    parts.push({n:'HRV', max:35, f: lerp(d, [[-20,0],[0,.75],[5,1]]), txt: 'HRV ' + Math.round(hrv7) + ' ms, ' + (Math.abs(d) < 3 ? 'normaal voor jou' : Math.round(Math.abs(d)) + '% ' + (d < 0 ? 'onder' : 'boven') + ' je normaal')});
+  } else parts.push({n:'HRV', max:35, f:null, txt:'Nog geen HRV-data van je horloge'});
+  // slaap: afgelopen nacht (slaapscore, anders slaapduur)
+  const sl = W.slice().reverse().find(x => x.date >= yday && (x.sleepScore > 0 || x.sleepSecs > 0));
+  if (sl) {
+    const when = sl.date === today ? 'afgelopen nacht' : 'de nacht ervoor';
+    if (sl.sleepScore > 0) parts.push({n:'Slaap', max:25, f: lerp(sl.sleepScore, [[45,0],[75,.68],[90,1]]), txt: 'Slaapscore ' + Math.round(sl.sleepScore) + ' ' + when});
+    else { const h = sl.sleepSecs/3600, m = Math.round(sl.sleepSecs/60); parts.push({n:'Slaap', max:25, f: lerp(h, [[5,0],[7,.7],[8,1]]), txt: Math.floor(m/60) + ':' + pad(m%60) + ' uur geslapen ' + when}); }
+  } else parts.push({n:'Slaap', max:25, f:null, txt:'Geen slaapdata van afgelopen nacht'});
+  // rusthartslag: laatste 3 dagen tegenover je normaal (28 dagen)
+  const r28 = W.slice(-28).map(x => x.rhr), rhr3 = mean(W.slice(-3).map(x => x.rhr)), rhr28 = mean(r28);
+  if (rhr3 && rhr28 && nOk(r28) >= 4) {
+    const d = rhr3 - rhr28, rd = Math.round(d);
+    parts.push({n:'Rusthartslag', max:20, f: lerp(d, [[-2,1],[0,.75],[7,0]]), txt: 'Rusthartslag ' + Math.round(rhr3) + ', ' + (Math.abs(rd) < 1 ? 'normaal voor jou' : Math.abs(rd) + (Math.abs(rd) === 1 ? ' slag ' : ' slagen ') + (d > 0 ? 'hoger' : 'lager') + ' dan normaal')});
+  } else parts.push({n:'Rusthartslag', max:20, f:null, txt:'Nog geen rusthartslag van je horloge'});
+  // gevoel: je laatste 3 runs van de afgelopen 10 dagen
+  const cut = ymd(addDays(midnight(), -10));
+  const fbs = runs.filter(x => x.date >= cut).map(x => S.fb[x.id] ?? x.rpe).filter(x => x != null).slice(0,3), avg = mean(fbs);
+  if (avg != null) parts.push({n:'Gevoel', max:20, f: lerp(avg, [[4,1],[5,.75],[7,.35],[9,0]]), txt: (fbs.length > 1 ? 'Je laatste ' + fbs.length + ' runs voelden gemiddeld ' : 'Je laatste run voelde ') + feelWord(avg)});
+  else parts.push({n:'Gevoel', max:20, f:null, txt:'Nog geen feedback op recente runs'});
+  parts.forEach(p => { if (p.f != null) p.pts = p.max * p.f; });
+  const on = parts.filter(p => p.f != null), max = on.reduce((a,p) => a + p.max, 0);
+  let score = max ? on.reduce((a,p) => a + p.pts, 0) / max * 100 : null;
+  // vorm: alleen bij genoeg geschiedenis, en alleen aftrek als hij echt diep zit
+  let form = null, tsb = null;
   if (last) {
     tsb = last.ctl - last.atl;
-    if (tsb < -25) { t += 2; r.push('Je vermoeidheid ligt flink boven je fitheid (vorm ' + tsb.toFixed(0) + ').'); }
-    else if (tsb < -12) { t += 1; r.push('Je bouwt vermoeidheid op (vorm ' + tsb.toFixed(0) + ').'); }
-    else r.push(tsb > 5 ? 'Je bent uitgerust (vorm +' + tsb.toFixed(0) + ').' : 'Goede balans tussen training en herstel (vorm ' + (tsb > 0 ? '+' : '') + tsb.toFixed(0) + ').');
-  } else r.push('Nog geen fitheidsdata. Na een paar runs weet de coach meer.');
-  const hrv7 = mean(W.slice(-7).map(x => x.hrv)), hrv28 = mean(W.slice(-28).map(x => x.hrv));
-  if (hrv7 && hrv28) { const d = hrv7/hrv28 - 1; if (d < -0.08) { t += 1; r.push('Je HRV ligt ' + Math.round(-d*100) + '% onder normaal.'); } else r.push('HRV normaal (' + Math.round(hrv7) + ' ms).'); }
-  const rhr3 = mean(W.slice(-3).map(x => x.rhr)), rhr28 = mean(W.slice(-28).map(x => x.rhr));
-  if (rhr3 && rhr28 && rhr3 - rhr28 >= 4) { t += 1; r.push('Rusthartslag ' + Math.round(rhr3-rhr28) + ' slagen hoger dan normaal.'); }
-  const cut = ymd(addDays(midnight(), -10));
-  const fbs = runs.filter(x => x.date >= cut).map(x => S.fb[x.id] ?? x.rpe).filter(x => x != null).slice(0,3);
-  const avg = mean(fbs);
-  if (avg != null && fbs.length >= 2) {
-    if (avg >= 7.5) { t += 1; r.push('Je laatste runs voelden zwaar.'); }
-    else if (avg <= 3.5) { easyFeel = true; r.push('Je laatste runs voelden licht.'); }
+    if (last.ctl < FORM_MIN_CTL) form = {on:false, pen:0, txt:'Vorm ' + signed(tsb) + ' telt nog niet mee: te weinig geschiedenis (fitheid ' + Math.round(last.ctl) + ', telt mee vanaf ' + FORM_MIN_CTL + ')'};
+    else {
+      const pen = clamp(-tsb - 20, 0, 25);
+      form = {on:true, pen, txt: pen > 0 ? 'Vorm ' + signed(tsb) + ': je vermoeidheid ligt ver boven je fitheid' : 'Vorm ' + signed(tsb) + ': goede balans tussen training en herstel'};
+      if (score == null) score = 75;
+      score -= pen;
+    }
   }
-  const key = !last && !fbs.length ? 'onbekend' : t >= 2 ? 'moe' : t === 1 ? 'letop' : (tsb > 5 || easyFeel) ? 'fris' : 'normaal';
-  return {key, label: {moe:'Moe', letop:'Let op', fris:'Fris', normaal:'Normaal', onbekend:'Nieuw'}[key], reasons: r, tsb, ctl: last?.ctl, atl: last?.atl, hrv: hrv7, rhr: rhr3};
+  if (score != null) score = Math.round(clamp(score, 0, 100));
+  const key = score == null ? 'onbekend' : bandOf(score);
+  const reasons = on.map(p => p.txt + '.').concat(form ? [form.txt + (form.pen ? ' (−' + Math.round(form.pen) + ' punten).' : '.')] : []);
+  if (!reasons.length) reasons.push('Nog geen data. Na een paar nachten en runs weet de coach meer.');
+  return {key, label: STATUS_LABEL[key], score, parts, form, reasons, tsb, ctl: last?.ctl, atl: last?.atl, hrv: hrv7, rhr: rhr3};
 }
 
 function weekly(runs, n) {
@@ -784,8 +856,32 @@ function renderHeader() {
   const t = C.t, h = new Date().getHours();
   $('#hdate').textContent = DNL[t.getDay()] + ' ' + t.getDate() + ' ' + MON[t.getMonth()] + (S.demo ? ' · demo' : '');
   $('#htitle').textContent = h < 12 ? 'Goedemorgen' : h < 18 ? 'Goedemiddag' : 'Goedenavond';
+  renderStatus();
+}
+const statusColor = k => 'var(--' + (k === 'onbekend' ? 'normaal' : k) + ')';
+function paintScale(root, R, open) {
+  const i = STATUS_ORDER.indexOf(R.key);
+  root.querySelectorAll('.rs-track i').forEach((e,k) => e.classList.toggle('on', k === i));
+  root.querySelectorAll('.rs-labs span').forEach((e,k) => e.classList.toggle('on', k === i));
+  const mk = root.querySelector('.rs-mk');
+  mk.style.display = R.score == null ? 'none' : '';
+  if (R.score != null) mk.style.left = open ? 'clamp(0px, calc(' + R.score + '% - 8px), calc(100% - 16px))' : '0px';
+}
+function renderStatus() {
+  const rs = $('#rs'), open = rs.classList.contains('open');
+  rs.style.setProperty('--sc', statusColor(R.key));
   $('#rlabel').textContent = R.label;
-  $('#rdot').style.background = 'var(--' + (R.key === 'onbekend' ? 'normaal' : R.key) + ')';
+  $('#rscore').innerHTML = R.score == null ? '' : R.score + '<small>/100</small>';
+  $('#htop').style.setProperty('--cw', Math.ceil($('#rmain').offsetWidth + 26) + 'px');
+  paintScale(rs, R, open);
+  $('#rchip').setAttribute('aria-label', 'Status: ' + R.label + (R.score == null ? '' : ', score ' + R.score + ' van 100') + '. ' + (open ? 'Tik om in te klappen.' : 'Tik voor de schaal.'));
+}
+function toggleStatus(force) {
+  const rs = $('#rs'), open = force ?? !rs.classList.contains('open');
+  rs.classList.toggle('open', open); $('#htop').classList.toggle('open', open);
+  $('#rchip').setAttribute('aria-expanded', open);
+  const why = $('#rwhy'); why.tabIndex = open ? 0 : -1; why.setAttribute('aria-hidden', open ? 'false' : 'true');
+  renderStatus();
 }
 
 function renderStrip() {
@@ -1326,10 +1422,27 @@ function openMove(o) {
     (isHard ? '<p class="note">Dagen met "zwaar ernaast" liggen direct naast een andere zware training. Kan, maar is minder goed voor je herstel.</p>' : '') +
     '<div class="btns" style="grid-template-columns:1fr 1fr">' + (s.moved ? '<button class="btn sec" data-unmove="' + o + '">Terug naar ' + fdate(s.orig) + '</button>' : '<span></span>') + '<button class="btn sec" data-skip="' + o + '">' + (s.skipped ? 'Toch doen' : 'Overslaan') + '</button></div>');
 }
+const STATUS_EFFECT = {
+  fris: 'Je plan gaat door zoals gepland.',
+  normaal: 'Je plan gaat door zoals gepland.',
+  letop: 'Deze week doe je bij de intervallen één herhaling minder.',
+  moe: 'Deze week worden de intervallen rustige runs en gaat je lange run een stap terug.',
+  onbekend: 'Na een paar nachten met je horloge en een paar runs weet de coach meer.'
+};
 function openReadiness() {
-  openSheet(sheetHead('Je bent ' + R.label.toLowerCase(), 'Hoe fris ben je') + '<ul style="padding-left:18px;margin:10px 0">' + R.reasons.map(x => '<li style="margin:6px 0">' + esc(x) + '</li>').join('') + '</ul>' +
-    '<div class="meta"><span><b>' + (R.ctl != null ? Math.round(R.ctl) : '–') + '</b>fitheid</span><span><b>' + (R.atl != null ? Math.round(R.atl) : '–') + '</b>vermoeidheid</span><span><b>' + (R.rhr ? Math.round(R.rhr) : '–') + '</b>rust-HR</span><span><b>' + (R.hrv ? Math.round(R.hrv) : '–') + '</b>HRV</span></div>' +
-    '<p class="note">Fitheid is je trainingsbelasting van de laatste 6 weken, vermoeidheid die van de laatste week. Het plan van deze en volgende week past zich hierop aan.</p>');
+  const row = p => p.f == null
+    ? '<div class="rsp off"><div class="r"><b>' + p.n + '</b><span>geen data</span></div><div class="xs mute">' + esc(p.txt) + (R.score == null ? '.' : '. Telt niet mee, de andere onderdelen tellen zwaarder.') + '</div></div>'
+    : '<div class="rsp"><div class="r"><b>' + p.n + '</b><span>' + Math.round(p.pts) + '/' + p.max + '</span></div><div class="bar"><i style="width:' + Math.round(p.f*100) + '%"></i></div><div class="xs mute" style="margin-top:6px">' + esc(p.txt) + '</div></div>';
+  const f = R.form;
+  const formRow = f ? '<div class="rsp' + (f.on ? '' : ' off') + '"><div class="r"><b>Vorm</b><span>' + (!f.on ? 'telt nog niet mee' : f.pen ? '−' + Math.round(f.pen) : 'geen aftrek') + '</span></div><div class="xs mute">' + esc(f.txt) + '</div></div>' : '';
+  const scale = '<div class="rs-scale static" id="shScale" style="--sc:' + statusColor(R.key) + '" aria-hidden="true">' + $('.rs-scale').innerHTML.replace(/ id="[^"]*"/g, '') + '</div>';
+  openSheet(sheetHead('Status: ' + esc(R.label), 'Hoe fris ben je') +
+    '<div class="num" style="font-size:40px;line-height:1;margin-top:10px;color:' + statusColor(R.key) + '">' + (R.score == null ? '–' : R.score) + '<span class="mute" style="font-size:18px;font-weight:600"> /100</span></div>' +
+    scale + '<p class="sm" style="margin:10px 0 6px">' + esc(STATUS_EFFECT[R.key]) + '</p>' +
+    R.parts.map(row).join('') + formRow +
+    '<div class="meta" style="border-top:1px solid var(--line);padding-top:12px"><span><b>' + (R.ctl != null ? Math.round(R.ctl) : '–') + '</b>fitheid</span><span><b>' + (R.atl != null ? Math.round(R.atl) : '–') + '</b>vermoeidheid</span><span><b>' + (R.rhr ? Math.round(R.rhr) : '–') + '</b>rust-HR</span><span><b>' + (R.hrv ? Math.round(R.hrv) : '–') + '</b>HRV</span></div>' +
+    '<p class="note">De score werkt zoals Training Readiness van Garmin: HRV, slaap, rusthartslag en hoe je runs voelden. 0–24 moe, 25–49 let op, 50–74 normaal, 75–100 fris. Vorm (fitheid min vermoeidheid) telt pas mee vanaf fitheid ' + FORM_MIN_CTL + ', en geeft alleen aftrek onder −20.</p>');
+  const sc = $('#shScale'); if (sc) { sc.querySelector('.rs-mk').style.transition = 'none'; paintScale(sc, R, true); }
 }
 
 function applyChange(msg) { rebuild(); renderAll(); closeSheet(); autoPush(msg); }
@@ -1365,7 +1478,9 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeSheet(); });
 $('#scrim').addEventListener('click', closeSheet);
-$('#rchip').addEventListener('click', openReadiness);
+$('#rchip').addEventListener('click', () => toggleStatus());
+$('#rwhy').addEventListener('click', openReadiness);
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { if (R) renderStatus(); });
 
 $('#nav').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
