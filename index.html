@@ -560,6 +560,8 @@ function paceRange(z) {
 }
 function target(z) { if (usePace(z)) { const [a,b] = paceRange(z); return pace(a) + '-' + pace(b) + '/km Pace'; } return Z[z].hr[0] + '-' + Z[z].hr[1] + '% HR'; }
 function targetHuman(x) {
+  if (x.open) return 'Kort en snel, op gevoel · geen piepjes';
+  if (x.test && x.spk) { const [a,b] = testRange(x); return 'Voluit, doel ' + pace(x.spk*5) + ' (' + pace(x.spk) + ' /km) · piept buiten ' + pace(b) + '–' + pace(a); }
   if (x.test) return 'Zo hard als je 5 km kunt volhouden';
   const hr = Z[x.z].hr[0] + '-' + Z[x.z].hr[1] + '% max hartslag';
   if (usePace(x.z)) { const [a,b] = paceRange(x.z); return pace(b) + '–' + pace(a) + ' /km · piept daarbuiten'; }
@@ -597,6 +599,23 @@ function sTest() {
   return {title:'5 km testloop', type:'Test', why:'Eén keer per blok meet je je vorm. Je tijd maakt je tempozones en racetijden nauwkeuriger.',
     blocks:[blk('Warmup',1,[st(12,'easy'), st(20/60,'spr'), st(1,'rec'), st(20/60,'spr'), st(1,'rec')]), blk('Main set',1,[{sec, z:'thr', km:5, test:true}]), blk('Cooldown',1,[st(10,'rec')])]};
 }
+/* eenmalige 5 km-test in de week van di 8 dec 2026: doel 22:00 (4:24/km), vervangt de intervallen van die week */
+const TEST5K = {date:'2026-12-08', sec:22*60};
+const isTestWeek = mon => ymd(mon) === ymd(monday(parse(TEST5K.date)));
+function sTest5k() {
+  const spk = TEST5K.sec/5, m = MARG[S.margin] ? MARG[S.margin].h : 10;
+  return {title:'5 km test', sub:'doel ' + pace(TEST5K.sec), type:'Test',
+    why:'Eén keer voluit. Doel ' + pace(TEST5K.sec) + ', dat is ' + pace(spk) + ' per km. Je horloge piept als je meer dan ' + m + ' s/km afwijkt. Vul je tijd daarna in bij Instellingen onder "Recente 5 km-tijd", dan kloppen je tempozones en racetijden.',
+    blocks:[blk('Warmup',1,[st(7.5,'easy')]), blk('Main set',3,[{...st(20/60,'spr'), open:true}, st(1,'rec')]), blk('Main set',1,[{sec: TEST5K.sec, z:'thr', km:5, test:true, spk}]), blk('Cooldown',1,[st(10,'rec')])]};
+}
+function testRange(x) {
+  const c = x.spk || predict(VD.vd, 5000)/5, m = x.spk ? (MARG[S.margin] ? MARG[S.margin].h : 10) : 20;
+  return [c+m, c-m];
+}
+function testTarget(x) {
+  if (!(x.spk || usePace('thr'))) return '85-100% HR';
+  const [a,b] = testRange(x); return pace(a) + '-' + pace(b) + '/km Pace';
+}
 /* doelplan: lange run in km, drempel/VO2max met opbouw */
 const easyPace = () => VD ? (zPace('easy')[0] + zPace('easy')[1]) / 2 : 400;
 const kmStep = km => ({sec: Math.round(km*easyPace()), z:'easy', km});
@@ -628,7 +647,7 @@ const estKm = s => VD ? flat(s).reduce((a,x) => a + (x.km || x.sec / ((zPace(x.z
 function toText(s) {
   return s.blocks.map(b => {
     const head = b.label ? (b.reps > 1 ? b.label + ' ' + b.reps + 'x' : b.label) + '\n' : '';
-    return head + b.steps.map(x => '- ' + (x.test ? 'Test' : CUE[x.z]) + ' ' + (x.km ? kmTxt(x.km) : dur(x.sec)) + ' ' + (x.test ? (usePace('thr') ? pace(predict(VD.vd, 5000)/5 + 20) + '-' + pace(predict(VD.vd, 5000)/5 - 20) + '/km Pace' : '85-100% HR') : target(x.z))).join('\n');
+    return head + b.steps.map(x => ('- ' + (x.test ? 'Test' : CUE[x.z]) + ' ' + (x.km ? kmTxt(x.km) : dur(x.sec)) + ' ' + (x.test ? testTarget(x) : x.open ? '' : target(x.z))).trimEnd()).join('\n');
   }).join('\n\n');
 }
 
@@ -754,7 +773,8 @@ function weekTarget(mon, C) {
   return clamp(C.base * (k <= 1 ? C.f : 1) * g * weekInfo(mon).ph.m, 45, 400);
 }
 
-function qualityFor(info, k, R, M) {
+function qualityFor(info, k, R, M, mon) {
+  if (mon && isTestWeek(mon)) return sTest5k();
   if (info.goal) return info.i === 7 ? sSharp() : sGoalQ(info.i, k === 0 && R.key === 'letop');
   const ph = info.ph.n;
   return sQuality(M, k === 0 && R.key === 'letop' ? QLIGHT : (ph === 'Herstel' || ph === 'Test') ? QEASY : Q[info.wk % 3]);
@@ -777,7 +797,7 @@ function genWeek(mon, C, R) {
     else if (role === 'long') s = ph === 'Test' ? sTest() : sLong(M, !(near && R.key === 'moe') && ph === 'Opbouw' && info.wk % 2 === 0);
     else if (role === 'easy') s = last ? sEasy(25, false) : sEasy(M, near && R.key === 'fris' && ph !== 'Herstel');
     else if (near && R.key === 'moe') { s = sEasy(last ? 25 : M, false); s.why = 'Je bent moe: de intervallen zijn vervangen door een rustige run.'; }
-    else s = qualityFor(info, k, R, M);
+    else s = qualityFor(info, k, R, M, mon);
     return Object.assign(s, {date: ds, orig: ds, role, info});
   });
   for (const s of out) { if (S.skips[s.orig]) s.skipped = true; if (S.moves[s.orig]) { s.date = S.moves[s.orig]; s.moved = true; } }
@@ -787,7 +807,7 @@ function genWeek(mon, C, R) {
     const today = ymd(C.t);
     const to = out.find(s => !s.skipped && s.role === 'easy' && s.date > sq.date && s.date >= today);
     if (to) {
-      const ns = qualityFor(info, k, R, totalSec(to)/60);
+      const ns = qualityFor(info, k, R, totalSec(to)/60, mon);
       Object.assign(to, ns, {role:'quality', why: 'Je sloeg de intervallen van ' + fdate(sq.date) + ' over, daarom staan ze nu hier.'});
     }
   }
