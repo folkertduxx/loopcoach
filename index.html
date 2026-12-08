@@ -559,10 +559,14 @@ function paceRange(z) {
   return [c+m, c-m];
 }
 function target(z) { if (usePace(z)) { const [a,b] = paceRange(z); return pace(a) + '-' + pace(b) + '/km Pace'; } return Z[z].hr[0] + '-' + Z[z].hr[1] + '% HR'; }
+/* stap met een vast tempo (spk = seconden per km), los van je zones */
+const fixedRange = x => { const m = MARG[S.margin] ? MARG[S.margin].h : 10; return [x.spk+m, x.spk-m]; };
+const fixedTarget = x => { const [a,b] = fixedRange(x); return pace(a) + '-' + pace(b) + '/km Pace'; };
 function targetHuman(x) {
   if (x.open) return 'Kort en snel, op gevoel · geen piepjes';
   if (x.test && x.spk) { const [a,b] = testRange(x); return 'Voluit, doel ' + pace(x.spk*5) + ' (' + pace(x.spk) + ' /km) · piept buiten ' + pace(b) + '–' + pace(a); }
   if (x.test) return 'Zo hard als je 5 km kunt volhouden';
+  if (x.spk) { const [a,b] = fixedRange(x); return pace(x.spk) + ' /km · piept buiten ' + pace(b) + '–' + pace(a); }
   const hr = Z[x.z].hr[0] + '-' + Z[x.z].hr[1] + '% max hartslag';
   if (usePace(x.z)) { const [a,b] = paceRange(x.z); return pace(b) + '–' + pace(a) + ' /km · piept daarbuiten'; }
   const pr = zPace(x.z);
@@ -599,8 +603,14 @@ function sTest() {
   return {title:'5 km testloop', type:'Test', why:'Eén keer per blok meet je je vorm. Je tijd maakt je tempozones en racetijden nauwkeuriger.',
     blocks:[blk('Warmup',1,[st(12,'easy'), st(20/60,'spr'), st(1,'rec'), st(20/60,'spr'), st(1,'rec')]), blk('Main set',1,[{sec, z:'thr', km:5, test:true}]), blk('Cooldown',1,[st(10,'rec')])]};
 }
-/* eenmalige 5 km-test in de week van di 8 dec 2026: doel 22:00 (4:24/km), vervangt de intervallen van die week */
-const TEST5K = {date:'2026-12-08', sec:22*60};
+/* eenmalige 5 km-test in de week van di 15 dec 2026 (verschoven van 8 dec): doel 22:00 (4:24/km), vervangt de intervallen van die week */
+const TEST5K = {date:'2026-12-15', sec:22*60};
+/* eenmalige trainingen op een vaste datum, gaan voor alles (ook status) */
+const ONEOFF = {
+  '2026-12-08': () => ({title:'Testtempo', sub:'3× 4 min', type:'Intervallen',
+    why:'Je voelde je niet top, dus de 5 km-test is verschoven naar di 15 dec. Vandaag 3 blokken van 4 minuten op 4:25 per km, ongeveer je testtempo, zodat je dat tempo alvast voelt. Niet voluit: gaat het zwaar, dan is iets langzamer ook prima.',
+    blocks:[blk('Warmup',1,[st(12,'easy')]), blk('Main set',3,[{...st(4,'vo2'), spk:265}, st(2,'rec')]), blk('Cooldown',1,[st(10,'rec')])]})
+};
 const isTestWeek = mon => ymd(mon) === ymd(monday(parse(TEST5K.date)));
 function sTest5k() {
   const spk = TEST5K.sec/5, m = MARG[S.margin] ? MARG[S.margin].h : 10;
@@ -643,11 +653,11 @@ function sGoalQ(i, light) {
 const kmTxt = km => Number.isInteger(km) ? km + 'km' : Math.round(km*1000) + 'mtr';
 const totalSec = s => s.blocks.reduce((a,b) => a + b.reps*b.steps.reduce((x,y)=>x+y.sec,0), 0);
 const flat = s => s.blocks.flatMap(b => Array.from({length:b.reps}, () => b.steps).flat());
-const estKm = s => VD ? flat(s).reduce((a,x) => a + (x.km || x.sec / ((zPace(x.z)[0]+zPace(x.z)[1])/2)), 0) : null;
+const estKm = s => VD ? flat(s).reduce((a,x) => a + (x.km || x.sec / (x.spk || (zPace(x.z)[0]+zPace(x.z)[1])/2)), 0) : null;
 function toText(s) {
   return s.blocks.map(b => {
     const head = b.label ? (b.reps > 1 ? b.label + ' ' + b.reps + 'x' : b.label) + '\n' : '';
-    return head + b.steps.map(x => ('- ' + (x.test ? 'Test' : CUE[x.z]) + ' ' + (x.km ? kmTxt(x.km) : dur(x.sec)) + ' ' + (x.test ? testTarget(x) : x.open ? '' : target(x.z))).trimEnd()).join('\n');
+    return head + b.steps.map(x => ('- ' + (x.test ? 'Test' : CUE[x.z]) + ' ' + (x.km ? kmTxt(x.km) : dur(x.sec)) + ' ' + (x.test ? testTarget(x) : x.open ? '' : x.spk ? fixedTarget(x) : target(x.z))).trimEnd()).join('\n');
   }).join('\n\n');
 }
 
@@ -798,6 +808,7 @@ function genWeek(mon, C, R) {
     else if (role === 'easy') s = last ? sEasy(25, false) : sEasy(M, near && R.key === 'fris' && ph !== 'Herstel');
     else if (near && R.key === 'moe') { s = sEasy(last ? 25 : M, false); s.why = 'Je bent moe: de intervallen zijn vervangen door een rustige run.'; }
     else s = qualityFor(info, k, R, M, mon);
+    if (ONEOFF[ds]) s = ONEOFF[ds]();
     return Object.assign(s, {date: ds, orig: ds, role, info});
   });
   for (const s of out) { if (S.skips[s.orig]) s.skipped = true; if (S.moves[s.orig]) { s.date = S.moves[s.orig]; s.moved = true; } }
@@ -1337,7 +1348,7 @@ function detailHtml(b, det) {
   const iv = Array.isArray(a.icu_intervals) ? a.icu_intervals.filter(x => x && (x.type === 'WORK' || x.type === 'RECOVERY') && num(x.moving_time) && x.moving_time > 0) : [];
   if (iv.length >= 2) {
     const s = sessionOn(b.date), main = s && s.type === 'Intervallen' ? s.blocks.find(x => x.label === 'Main set') : null, z = main ? main.steps[0].z : null;
-    const rg = z && VD && usePaceX ? paceRange(z) : null;
+    const rg = usePaceX && main && main.steps[0].spk ? fixedRange(main.steps[0]) : z && VD && usePaceX ? paceRange(z) : null;
     let w = 0;
     h += '<div class="dsec"><h3>Rondes' + (rg ? ' <small>doel snel ' + pace(rg[1]) + '–' + pace(rg[0]) + ' /km</small>' : '') + '</h3><table class="tb"><tr><th>#</th><th>Tijd</th><th>Afstand</th><th>' + (usePaceX ? 'Tempo' : 'km/u') + '</th><th>HS</th>' + (rg ? '<th></th>' : '') + '</tr>' +
       iv.map((x,i) => { const work = x.type === 'WORK', p = num(x.average_speed) && x.average_speed > 0.5 ? x.average_speed : num(x.distance) ? x.distance/x.moving_time : null;
