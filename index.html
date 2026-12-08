@@ -603,20 +603,18 @@ function sTest() {
   return {title:'5 km testloop', type:'Test', why:'Eén keer per blok meet je je vorm. Je tijd maakt je tempozones en racetijden nauwkeuriger.',
     blocks:[blk('Warmup',1,[st(12,'easy'), st(20/60,'spr'), st(1,'rec'), st(20/60,'spr'), st(1,'rec')]), blk('Main set',1,[{sec, z:'thr', km:5, test:true}]), blk('Cooldown',1,[st(10,'rec')])]};
 }
-/* eenmalige 5 km-test in de week van di 15 dec 2026 (verschoven van 8 dec): doel 22:00 (4:24/km), vervangt de intervallen van die week */
-const TEST5K = {date:'2026-12-15', sec:22*60};
+/* eenmalige 5 km-test op di 8 dec 2026 (stond even op 15 dec, op verzoek terug naar 8 dec): doel 22:00 (4:24/km), vervangt de intervallen van die week */
+const TEST5K = {date:'2026-12-08', sec:22*60};
 /* eenmalige trainingen op een vaste datum, gaan voor alles (ook status) */
 const ONEOFF = {
-  '2026-12-08': () => ({title:'Testtempo', sub:'3× 4 min', type:'Intervallen',
-    why:'Je voelde je niet top, dus de 5 km-test is verschoven naar di 15 dec. Vandaag 3 blokken van 4 minuten op 4:25 per km, ongeveer je testtempo, zodat je dat tempo alvast voelt. Niet voluit: gaat het zwaar, dan is iets langzamer ook prima.',
-    blocks:[blk('Warmup',1,[st(12,'easy')]), blk('Main set',3,[{...st(4,'vo2'), spk:265}, st(2,'rec')]), blk('Cooldown',1,[st(10,'rec')])]})
+  '2026-12-08': () => sTest5k()   // de test gaat vandaag door, ook als je status op moe staat
 };
 const isTestWeek = mon => ymd(mon) === ymd(monday(parse(TEST5K.date)));
 function sTest5k() {
   const spk = TEST5K.sec/5, m = MARG[S.margin] ? MARG[S.margin].h : 10;
   return {title:'5 km test', sub:'doel ' + pace(TEST5K.sec), type:'Test',
     why:'Eén keer voluit. Doel ' + pace(TEST5K.sec) + ', dat is ' + pace(spk) + ' per km. Je horloge piept als je meer dan ' + m + ' s/km afwijkt. Vul je tijd daarna in bij Instellingen onder "Recente 5 km-tijd", dan kloppen je tempozones en racetijden.',
-    blocks:[blk('Warmup',1,[st(7.5,'easy')]), blk('Main set',3,[{...st(20/60,'spr'), open:true}, st(1,'rec')]), blk('Main set',1,[{sec: TEST5K.sec, z:'thr', km:5, test:true, spk}]), blk('Cooldown',1,[st(10,'rec')])]};
+    blocks:[blk('Warmup',1,[st(7,'easy')]), blk('Main set',3,[{...st(20/60,'spr'), open:true}, st(1,'rec')]), blk('Main set',1,[{sec: TEST5K.sec, z:'thr', km:5, test:true, spk}]), blk('Cooldown',1,[st(10,'rec')])]};
 }
 function testRange(x) {
   const c = x.spk || predict(VD.vd, 5000)/5, m = x.spk ? (MARG[S.margin] ? MARG[S.margin].h : 10) : 20;
