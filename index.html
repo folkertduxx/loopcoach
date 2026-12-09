@@ -532,8 +532,8 @@ function baseVdot(runs) {
   for (const r of runs) {
     if (r.date < cut) continue;
     if (r.km >= 3 && r.min >= 12) cand(vdotOf(r.km*1000, r.min), 'je snelste recente run (' + kmFmt(r.km) + ' km op ' + fdate(r.date) + ')', r.date, 'run');
-    const an = anOf(r.id);
-    if (an) for (const L of an.laps) if (L.m >= 3000 && L.sec >= 720) cand(vdotOf(L.m, L.sec/60), 'je ' + kmFmt(L.m/1000) + ' km-ronde van ' + mmss(L.sec) + ' op ' + fdate(r.date), r.date, 'lap');
+    const sg = segsOf(r);
+    if (sg) for (const b of sg.blocks) if (b.m >= 3000 && b.sec >= 720) cand(vdotOf(b.m, b.sec/60), 'je ' + kmFmt(Math.round(b.m/100)/10) + ' km-blok van ' + mmss(b.sec) + ' op ' + fdate(r.date), r.date, 'block');
   }
   const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
   if (m) { const v = vdotOf(5000, (+m[1]*60 + +m[2])/60); if (!best || v >= best.v) best = {v, src: 'je 5 km-tijd van ' + S.pr5k, from: S.pr5kDate || null, kind: 'pr'}; }
@@ -548,7 +548,7 @@ function fitnessVdot(runs) {
   let adj = 0, last = null;
   for (const d of Object.keys(S.qplan || {}).sort()) {
     if (d > today) continue;
-    const r = runs.find(x => x.date === d); if (!r) continue;
+    const r = runs.find(x => x.date === d); if (!r || (S.qplan[d] && S.qplan[d].test)) continue;
     const vd = clamp(b.vd + adj, 20, 85);
     if (d <= from) { log[d] = {vd, before: true}; continue; }
     const sc = scoreRun(r, vd);
@@ -863,6 +863,7 @@ let D, R, C, WEEKS = {}, SEL = ymd(midnight());
 function rebuild() {
   for (let pass = 0; pass < 2; pass++) {
     const before = JSON.stringify(S.qplan);
+    PROV = provVdot(D.runs);
     VD = fitnessVdot(D.runs);
     R = readiness(D.wellness, D.runs);
     C = context(D, R);
@@ -874,7 +875,7 @@ function rebuild() {
     const today = ymd(C.t), wk = ymd(C.cur), cut = ymd(addDays(C.t, -90));
     for (const s of allSessions()) {
       if (s.skipped || s.date > today || s.date < wk) continue;
-      if (s.type === 'Intervallen') S.qplan[s.date] = mainOf(s);
+      if (s.type === 'Intervallen' || s.type === 'Test') S.qplan[s.date] = mainOf(s);
       else if (S.qplan[s.date]) delete S.qplan[s.date];
     }
     for (const d of Object.keys(S.qplan)) if (d < cut) delete S.qplan[d];
@@ -882,8 +883,17 @@ function rebuild() {
   }
   save();
 }
+// het sjabloon van een training: welke zone, hoeveel blokken, hoe lang (tijd of afstand), hoeveel rust, hoe lang inlopen
 function mainOf(s) {
-  for (const b of s.blocks) if (b.label === 'Main set') { const x = b.steps.find(y => y.z !== 'rec' && !y.open); if (x) return x.spk ? {z: x.z, spk: x.spk} : {z: x.z}; }
+  const wb = s.blocks.find(b => b.label === 'Warmup'), wu = wb ? wb.steps.reduce((a,x) => a + x.sec, 0) : 0;
+  if (s.type === 'Test') { const x = s.blocks.flatMap(b => b.steps).find(y => y.test); return {test: true, z: 'vo2', spk: x && x.spk ? x.spk : null, reps: 1, on: {m: (x && x.km ? x.km : 5)*1000}, off: 0, wu}; }
+  for (const b of s.blocks) if (b.label === 'Main set') {
+    const i = b.steps.findIndex(y => y.z !== 'rec' && !y.open); if (i < 0) continue;
+    const x = b.steps[i], rec = b.steps.find((y, j) => j !== i && y.z === 'rec');
+    const o = {z: x.z, reps: b.reps, on: x.km ? {m: x.km*1000} : {sec: x.sec}, off: rec ? rec.sec : 0, wu};
+    if (x.spk) o.spk = x.spk;
+    return o;
+  }
   return {z: 'thr'};
 }
 const allSessions = () => Object.values(WEEKS).flat();
@@ -1465,7 +1475,7 @@ function wireDetail(det) {
   box.addEventListener('pointerdown', move);
 }
 /* ========== reserve: hoeveel had je over, per blok en per training ==========
-   Snel blok (2 min of langer): hartslag 65% (na de eerste minuut, tegenover je zone) en tempo 35% (tegenover je doel).
+   Snel blok: hartslag 65% (na de eerste minuut, tegenover je zone) en tempo 35% (tegenover je doel).
    Rustig stuk (5 min of langer): alleen hartslag, het inlopen pas na de eerste 5 minuten.
    Training: 70% gemiddelde van de blokken, 30% gevoel. Hoog = makkelijk.
    0-19 op de limiet, 20-39 krap, 40-59 op doel, 60-79 reserve, 80-100 veel reserve. */
@@ -1490,8 +1500,8 @@ function zoneWhere(pct, zr, z) {
   return pct < zr[0] ? 'onder je ' + w : pct > zr[1] ? 'boven je ' + w : pct < zr[0] + third ? 'onderin je ' + w : pct > zr[1] - third ? 'bovenin je ' + w : 'midden in je ' + w;
 }
 
-/* rondes en hartslag per run, bewaard op de telefoon (lc_an) zodat ze maar één keer opgehaald worden */
-const AN_KEY = 'lc_an', AN_V = 1, ANDEMO = {};
+/* tijd, afstand en hartslag per run (elke 3 s) plus de rondewissels, bewaard op de telefoon (lc_an) */
+const AN_KEY = 'lc_an', AN_V = 2, ANDEMO = {};
 let AN = {};
 try { const x = JSON.parse(localStorage.getItem(AN_KEY) || '{}'); if (x.v === AN_V && x.d) AN = x.d; } catch(e) {}
 const isLive = () => !S.demo && !!S.apiKey;
@@ -1504,20 +1514,23 @@ function saveAn() {
   try { localStorage.setItem(AN_KEY, JSON.stringify({v: AN_V, d: AN})); } catch(e) {}
 }
 function summarize(b, det) {
-  const a = det.a || {}, st = det.st || {}, T = st.time, H = st.heartrate;
-  const hrAfter = (s, e, skip) => {
-    if (!T || !H || s == null || e == null) return null;
-    const t0 = T[s] + skip, v = [];
-    for (let i = s; i <= Math.min(e, H.length-1); i++) if (T[i] >= t0 && H[i] > 40) v.push(H[i]);
-    return v.length >= 5 ? Math.round(mean(v)) : null;
-  };
-  const laps = (Array.isArray(a.icu_intervals) ? a.icu_intervals : [])
-    .filter(x => x && num(x.moving_time) && x.moving_time > 0 && num(x.distance) && x.distance > 0)
-    .map(x => { const s = num(x.start_index) ? x.start_index : null, e = num(x.end_index) ? x.end_index : null;
-      return {type: String(x.type || ''), sec: x.moving_time, m: x.distance, s,
-        hr: hrAfter(s, e, 60), hr5: x.moving_time >= 420 ? hrAfter(s, e, 300) : null, hrAvg: num(x.average_heartrate) ? Math.round(x.average_heartrate) : null}; })
-    .sort((p,q) => (p.s ?? 0) - (q.s ?? 0));
-  return {date: b.date, laps, hrRun: T && H ? hrAfter(0, H.length-1, 300) : null, maxHr: num(a.athlete_max_hr) ? a.athlete_max_hr : null};
+  const a = det.a || {}, st = det.st || {}, T = st.time, Dd = st.distance, H = st.heartrate;
+  const out = {date: b.date, maxHr: num(a.athlete_max_hr) ? a.athlete_max_hr : null, t: null, d: null, h: null, cuts: [], auto: []};
+  if (T && Dd && T.length === Dd.length && T.length > 20) {
+    const t = [], d = [], h = []; let next = -Infinity, last = 0;
+    for (let i = 0; i < T.length; i++) {
+      if (num(Dd[i])) last = Dd[i];
+      if (T[i] >= next || i === T.length - 1) { t.push(T[i]); d.push(Math.round(last)); h.push(H && H[i] > 0 ? H[i] : 0); next = T[i] + 3; }
+    }
+    out.t = t; out.d = d; out.h = h;
+  }
+  const iv = Array.isArray(a.icu_intervals) ? a.icu_intervals : [], cuts = new Set();
+  if (T) for (const x of iv) {
+    if (num(x.start_index) && num(T[x.start_index])) cuts.add(T[x.start_index]);
+    if (num(x.end_index) && num(T[x.end_index])) { cuts.add(T[x.end_index]); if (num(x.distance) && Math.abs(x.distance - 1000) <= 10) out.auto.push(T[x.end_index]); }
+  }
+  out.cuts = [...cuts].sort((p,q) => p-q);
+  return out;
 }
 let anBusy = false;
 async function analyzeRecent() {
@@ -1526,19 +1539,19 @@ async function analyzeRecent() {
   const cut = ymd(addDays(midnight(), -56)), box = anBox(), live = isLive();
   const todo = D.runs.filter(r => r.date >= cut && r.min >= 10 && !box[r.id]).slice(0, 30);
   let changed = false;
-  const one = async r => {
+  for (const r of todo) {   // één run tegelijk, met een pauze: intervals.icu staat maximaal 10 verzoeken per seconde toe
     try {
       let det;
       if (!live) det = demoDetail(r);
       else {
         const id = encodeURIComponent(r.id);
-        const [a, st] = await Promise.all([req('/activity/' + id + '?intervals=true'), req('/activity/' + id + '/streams.json?types=time,heartrate').catch(() => [])]);
+        const [a, st] = await Promise.all([req('/activity/' + id + '?intervals=true'), req('/activity/' + id + '/streams.json?types=time,distance,heartrate')]);
         det = {a: a || {}, st: normStreams(st)};
       }
       box[r.id] = summarize(r, det); changed = true;
     } catch(e) {}
-  };
-  for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i, i+3).map(one));
+    if (live) await new Promise(res => setTimeout(res, 400));
+  }
   if (changed) saveAn();
   anBusy = false;
   return changed;
@@ -1548,55 +1561,166 @@ function maxHr() {
   const v = Object.values(anBox()).map(x => x && x.maxHr).filter(num);
   return v.length ? Math.max(...v) : null;
 }
-// snelle blokken: rondes van 2 min of langer die intervals.icu als WORK ziet, of die duidelijk sneller zijn dan de rest
-function workLaps(an) {
-  const L2 = an.laps.filter(L => L.sec >= 120);
-  if (L2.length < 2) return [];
-  const ps = L2.map(L => L.sec/(L.m/1000)).sort((a,b) => a-b), med = ps[Math.floor(ps.length/2)];
-  return L2.filter(L => L.type === 'WORK' || L.sec/(L.m/1000) <= med*0.92);
+
+/* ===== blokken vinden ===== */
+// grove schatting van je conditie zonder blokken, alleen om te bepalen wat "duidelijk sneller dan rustig" is
+let PROV = 40;
+function provVdot(runs) {
+  const cut = ymd(addDays(midnight(), -56)); let v = 0;
+  for (const r of runs) if (r.date >= cut && r.km >= 3 && r.min >= 12) v = Math.max(v, vdotOf(r.km*1000, r.min));
+  const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (m) v = Math.max(v, vdotOf(5000, (+m[1]*60 + +m[2])/60));
+  return v ? clamp(v, 25, 85) : 40;
 }
+function dAtFn(an) {
+  const T = an.t, Dd = an.d, n = T.length;
+  return t => {
+    if (t <= T[0]) return Dd[0]; if (t >= T[n-1]) return Dd[n-1];
+    let lo = 0, hi = n-1; while (hi - lo > 1) { const m = (lo+hi) >> 1; if (T[m] <= t) lo = m; else hi = m; }
+    return Dd[lo] + (t - T[lo]) / ((T[hi] - T[lo]) || 1) * (Dd[hi] - Dd[lo]);
+  };
+}
+function tAtDist(an, dist) {
+  const T = an.t, Dd = an.d; let lo = 0, hi = T.length - 1;
+  if (Dd[hi] < dist) return null; if (Dd[0] >= dist) return T[0];
+  while (hi - lo > 1) { const m = (lo+hi) >> 1; if (Dd[m] >= dist) hi = m; else lo = m; }
+  return T[lo] + (dist - Dd[lo]) / ((Dd[hi] - Dd[lo]) || 1) * (T[hi] - T[lo]);
+}
+function hrIn(an, t0, t1) {
+  const v = []; for (let i = 0; i < an.t.length; i++) { const t = an.t[i]; if (t < t0) continue; if (t > t1) break; if (an.h[i] > 40) v.push(an.h[i]); }
+  return v.length >= 3 ? Math.round(mean(v)) : null;
+}
+// snap naar een rondewissel van je horloge (bij voorkeur een stapwissel, niet de automatische ronde per km)
+function snapCut(an, t) {
+  let best = null; const auto = new Set(an.auto || []);
+  for (const c of an.cuts || []) if (!auto.has(c) && Math.abs(c - t) <= 15 && (best == null || Math.abs(c - t) < Math.abs(best - t))) best = c;
+  if (best == null) for (const c of an.cuts || []) if (Math.abs(c - t) <= 6 && (best == null || Math.abs(c - t) < Math.abs(best - t))) best = c;
+  return best ?? t;
+}
+// wat is "duidelijk sneller dan rustig" in deze run? Splits de snelheden in een trage en een snelle groep.
+// Liggen die ver genoeg uit elkaar (12%), dan ligt de grens ertussen, maar nooit trager dan de snelle kant van je rustige zone.
+// Anders (een gelijkmatige run) telt alleen wat sneller is dan het midden van je duurtempo.
+function fastMask(an, vd) {
+  const dAt = dAtFn(an), sp = an.t.map(t => (dAt(t + 12) - dAt(t - 12)) / 24), v = sp.filter(x => x > 1).sort((a,b) => a-b);
+  let thr = 1000 / zMid(vd, 'steady');
+  if (v.length > 20) {
+    let lo = v[Math.floor(v.length*.2)], hi = v[Math.floor(v.length*.9)];
+    for (let k = 0; k < 12; k++) { const mid = (lo + hi)/2, a = v.filter(x => x < mid), b = v.filter(x => x >= mid); if (!a.length || !b.length) break; lo = mean(a); hi = mean(b); }
+    if (hi >= lo*1.12) thr = Math.max((lo + hi)/2, 1000 / paceAt(vd, Z.easy.p[1]));
+  }
+  return sp.map(x => x >= thr);
+}
+// eerste moment na tFrom waarop je minstens 60 s vrijwel aaneen duidelijk sneller loopt (versnellingen van 20 s tellen niet)
+function onset(an, mask, tFrom, tTo) {
+  const T = an.t;
+  for (let i = 0; i < T.length; i++) {
+    if (T[i] < tFrom || !mask[i]) continue;
+    if (T[i] > tTo) return null;
+    let lastFast = T[i];
+    for (let j = i; j < T.length && T[j] - T[i] <= 80; j++) {
+      if (mask[j]) { lastFast = T[j]; if (T[j] - T[i] >= 60) return T[i]; }
+      else if (T[j] - lastFast > 9) break;
+    }
+  }
+  return null;
+}
+function planBlocks(an, mask, tpl) {
+  const out = [], end = an.t[an.t.length-1], dAt = dAtFn(an);
+  let prevEnd = null;
+  for (let k = 0; k < tpl.reps; k++) {
+    const from = prevEnd == null ? Math.max(60, (tpl.wu || 0)*0.7) : prevEnd + Math.min(15, (tpl.off || 0)*0.3);
+    const to = prevEnd == null ? end : prevEnd + (tpl.off || 0) + 120;
+    let s = onset(an, mask, from, to);
+    if (s == null) break;
+    s = snapCut(an, s);
+    let e = tpl.on.m ? tAtDist(an, dAt(s) + tpl.on.m) : s + tpl.on.sec;
+    if (e == null || e > end) e = end;
+    e = Math.min(snapCut(an, e), end);
+    if (e - s < 60) break;
+    out.push({t0: s, t1: e}); prevEnd = e;
+  }
+  return out;
+}
+function freeBlocks(an, mask) {
+  const T = an.t, out = []; let s = null, last = null;
+  const close = () => { if (s != null && last - s >= 120) out.push({t0: snapCut(an, s), t1: snapCut(an, last)}); s = null; };
+  for (let i = 0; i < T.length; i++) {
+    if (mask[i]) { if (s == null) s = T[i]; last = T[i]; }
+    else if (s != null && T[i] - last > 30) close();
+  }
+  close();
+  return out;
+}
+function blockStats(an, b) {
+  const dAt = dAtFn(an), d0 = dAt(b.t0), d1 = dAt(b.t1), m = d1 - d0, sec = b.t1 - b.t0, kms = [];
+  let tk = b.t0;
+  for (let k = 1; d0 + k*1000 <= d1 + 5; k++) { const tt = Math.min(tAtDist(an, d0 + k*1000) ?? b.t1, b.t1); kms.push({sec: tt - tk, m: 1000, hr: hrIn(an, tk, tt)}); tk = tt; }
+  const rest = d1 - (d0 + kms.length*1000);
+  if (rest >= 200) kms.push({sec: b.t1 - tk, m: rest, hr: hrIn(an, tk, b.t1)});
+  return {t0: b.t0, t1: b.t1, m, sec, spk: m > 0 ? sec/(m/1000) : 0, hr: hrIn(an, b.t0 + 60, b.t1) ?? hrIn(an, b.t0, b.t1), kms};
+}
+function tplFor(date) {
+  const q = S.qplan ? S.qplan[date] : null;
+  if (q && q.reps && q.on) return q;
+  if (date === TEST5K.date) return {test: true, z: 'vo2', spk: TEST5K.sec/5, reps: 1, on: {m: 5000}, off: 0, wu: 420};
+  return null;
+}
+const SEGC = {};
+function segsOf(r) {
+  const an = anOf(r.id); if (!an || !an.t || an.t.length < 20) return null;
+  const tpl = tplFor(r.date), key = r.id + '|' + PROV.toFixed(1) + '|' + JSON.stringify(tpl);
+  if (SEGC[key]) return SEGC[key];
+  const mask = fastMask(an, PROV), raw = tpl ? planBlocks(an, mask, tpl) : freeBlocks(an, mask);
+  const blocks = raw.map(b => blockStats(an, b)), T = an.t, end = T[T.length-1], easy = [];
+  if (!blocks.length) easy.push({title: 'Rustige run', t0: T[0], t1: end, first: true, whole: true});
+  else {
+    const gaps = []; let prev = T[0];
+    for (const b of blocks) { gaps.push([prev, b.t0]); prev = b.t1; }
+    gaps.push([prev, end]);
+    gaps.forEach(([a, b], i) => {
+      if (i === 0 && tpl && tpl.wu && tpl.wu < b - a) b = snapCut(an, a + tpl.wu);   // inlopen zoals gepland, zonder de versnellingen erna
+      if (b - a >= 300) easy.push({title: i === 0 ? 'Inlopen' : i === gaps.length - 1 ? 'Uitlopen' : 'Rustig stuk', t0: a, t1: b, first: i === 0});
+    });
+  }
+  const dAt = dAtFn(an);
+  for (const p of easy) {
+    const len = p.t1 - p.t0, skip = p.first && len >= 420 ? 300 : 60;
+    p.sec = len; p.m = dAt(p.t1) - dAt(p.t0); p.spk = p.m > 0 ? len/(p.m/1000) : 0; p.skip5 = skip === 300;
+    p.hr = hrIn(an, p.t0 + skip, p.t1) ?? hrIn(an, p.t0, p.t1);
+  }
+  return (SEGC[key] = {blocks, easy, tpl});
+}
+
+/* ===== scores ===== */
 function blockScore(L, z, target, mhr) {
-  const spk = L.sec/(L.m/1000), diff = target - spk, tempo = clamp(50 + 5*diff, 0, 100);
-  const hr = L.hr ?? L.hrAvg, pct = hr && mhr ? hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z[z].hr) : null;
-  return {kind:'fast', z, sec: L.sec, m: L.m, spk, target, diff, tempo, hr, pct, hrp, score: Math.round(hrp != null ? .65*hrp + .35*tempo : tempo)};
+  const spk = L.spk, diff = target - spk, tempo = clamp(50 + 5*diff, 0, 100);
+  const hr = L.hr, pct = hr && mhr ? hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z[z].hr) : null;
+  return {kind:'fast', z, t0: L.t0, sec: L.sec, m: L.m, spk, target, diff, tempo, hr, pct, hrp, kms: L.kms, score: Math.round(hrp != null ? .65*hrp + .35*tempo : tempo)};
 }
-function easyPiece(o, hr, skip5, mhr) {
-  const pct = hr && mhr ? hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z.easy.hr) : null;
-  return {kind:'easy', z:'easy', hr, skip5, pct, hrp, score: hrp != null ? Math.round(hrp) : null, ...o};
+function easyPiece(p, mhr) {
+  const pct = p.hr && mhr ? p.hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z.easy.hr) : null;
+  return {...p, kind:'easy', z:'easy', pct, hrp, score: hrp != null ? Math.round(hrp) : null};
 }
 function scoreRun(r, vd) {
-  const an = anOf(r.id); if (!an || !vd) return null;
-  const mhr = maxHr(), q = S.qplan ? S.qplan[r.date] : null, ses = sessionOn(r.date);
-  const isTest = r.date === TEST5K.date || (ses && ses.type === 'Test' && runsOn(r.date).length > 0);
-  const work = workLaps(an);
-  let z = q && q.z ? q.z : null, fixed = q && q.spk ? q.spk : null;
-  if (isTest) { z = 'vo2'; fixed = r.date === TEST5K.date ? TEST5K.sec/5 : predict(vd, 5000)/5; }
-  if (!z && work.length) { const p = mean(work.map(L => L.sec/(L.m/1000))); z = ['steady','tempo','thr','vo2'].reduce((b,k) => Math.abs(zMid(vd,k) - p) < Math.abs(zMid(vd,b) - p) ? k : b, 'thr'); }
-  const pieces = [], first = an.laps[0], lastL = an.laps[an.laps.length-1];
-  if (work.length) {
-    let k = 0;
-    for (const L of an.laps) {
-      if (work.includes(L)) { const p = blockScore(L, z, fixed || zMid(vd, z), mhr); p.title = isTest && work.length === 1 ? kmFmt(L.m/1000) + ' km test' : 'Blok ' + (++k); pieces.push(p); }
-      else if (L.sec >= 300) {
-        const isFirst = L === first, h5 = isFirst && L.hr5 != null;
-        pieces.push(easyPiece({title: isFirst ? 'Inlopen' : L === lastL ? 'Uitlopen' : 'Rustig stuk', sec: L.sec, m: L.m, spk: L.sec/(L.m/1000), first: isFirst}, h5 ? L.hr5 : (L.hr ?? L.hrAvg), h5, mhr));
-      }
-    }
-  } else if (r.km > 0.5) {
-    pieces.push(easyPiece({title: 'Rustige run', sec: r.min*60, m: r.km*1000, spk: r.min*60/r.km, first: true, whole: true}, an.hrRun ?? r.hr, an.hrRun != null, mhr));
-  }
-  const fast = pieces.filter(p => p.kind === 'fast'), base = fast.length ? fast : pieces.filter(p => p.score != null);
+  const seg = segsOf(r); if (!seg || !vd) return null;
+  const mhr = maxHr(), tpl = seg.tpl, q = S.qplan ? S.qplan[r.date] : null, isTest = !!(tpl && tpl.test);
+  let z = tpl && tpl.z ? tpl.z : q && q.z ? q.z : null, fixed = tpl && tpl.spk ? tpl.spk : q && q.spk ? q.spk : null;
+  if (isTest) { z = 'vo2'; if (!fixed) fixed = predict(vd, 5000)/5; }
+  if (!z && seg.blocks.length) { const p = mean(seg.blocks.map(b => b.spk)); z = ['steady','tempo','thr','vo2'].reduce((b,k) => Math.abs(zMid(vd,k) - p) < Math.abs(zMid(vd,b) - p) ? k : b, 'thr'); }
+  const fast = seg.blocks.map((b, k) => { const p = blockScore(b, z, fixed || zMid(vd, z), mhr); p.title = isTest && seg.blocks.length === 1 ? kmFmt(Math.round(b.m/100)/10) + ' km test' : 'Blok ' + (k+1); return p; });
+  const pieces = fast.concat(seg.easy.map(p => easyPiece(p, mhr))).sort((a,b) => a.t0 - b.t0);
+  const base = fast.length ? fast : pieces.filter(p => p.score != null);
   const rpe = S.fb[r.id] ?? r.rpe, gevoel = rpe != null ? clamp(100 - rpe*10, 0, 100) : null;
   if (!base.length) return {pieces, score: null, mhr, z, isTest, rpe, gevoel, interval: false};
   const avg = mean(base.map(p => p.score));
-  return {pieces, avg, rpe, gevoel, score: Math.round(gevoel != null ? .7*avg + .3*gevoel : avg), mhr, z, isTest, interval: !!q && fast.length > 0 && !isTest};
+  return {pieces, avg, rpe, gevoel, score: Math.round(gevoel != null ? .7*avg + .3*gevoel : avg), mhr, z, isTest, interval: !!q && !q.test && fast.length > 0};
 }
 
 /* reserve in het detailscherm, met een Waarom-scherm per blok */
 let RES = null;
 const thrPace = vd => paceAt(vd, .88);
 function effectTxt(sc, lg, r) {
-  if (sc.isTest) return VD && VD.kind === 'lap' && VD.from === r.date ? 'Deze test is nu de basis voor je zones.' : VD && VD.kind === 'pr' ? 'Je zones rekenen met je ingevulde 5 km-tijd van ' + S.pr5k + '.' : 'Een testloop telt mee als basis voor je zones.';
+  if (sc.isTest) return VD && VD.kind === 'block' && VD.from === r.date ? 'Deze test is nu de basis voor je zones.' : VD && VD.kind === 'pr' ? 'Je zones rekenen met je ingevulde 5 km-tijd van ' + S.pr5k + '.' : 'Een testloop telt mee als basis voor je zones.';
   if (lg && lg.before) return 'Deze training was vóór je huidige basis, dus telt niet meer mee voor je zones.';
   if (lg && lg.step) return 'Je zones werden ongeveer ' + Math.abs(Math.round(thrPace(lg.vd) - thrPace(lg.vd + lg.step))) + ' s/km ' + (lg.step > 0 ? 'sneller' : 'langzamer') + '.';
   if (lg && lg.wait) return 'Je zones blijven gelijk: ze zijn minder dan twee weken geleden al aangepast.';
@@ -1615,8 +1739,19 @@ function pieceLine(p) {
   }
   return p.pct != null ? 'Hartslag ' + p.hr + (p.skip5 ? ' na de eerste 5 minuten' : '') + ', ' + zoneWhere(p.pct, Z.easy.hr, 'easy') + '.' : 'Geen hartslag gemeten.';
 }
+// je conditie op een eerdere dag: snelste run of blok van 3 km+ in de 8 weken daarvoor (voor trainingen van vóór je huidige basis)
+function vdAt(date) {
+  const cut = ymd(addDays(parse(date), -56)); let v = 0;
+  for (const r of D.runs) {
+    if (r.date >= date || r.date < cut) continue;
+    if (r.km >= 3 && r.min >= 12) v = Math.max(v, vdotOf(r.km*1000, r.min));
+    const sg = segsOf(r); if (sg) for (const x of sg.blocks) if (x.m >= 3000 && x.sec >= 720) v = Math.max(v, vdotOf(x.m, x.sec/60));
+  }
+  return v ? clamp(v, 20, 85) : null;
+}
 function reserveHtml(b) {
-  const lg = VD && VD.log ? VD.log[b.date] : null, vd = lg ? lg.vd : VD ? VD.vd : null;
+  const lg = VD && VD.log ? VD.log[b.date] : null;
+  const vd = lg && !lg.before ? lg.vd : VD && VD.from && b.date <= VD.from ? vdAt(b.date) || VD.vd : VD ? VD.vd : null;
   const sc = scoreRun(b, vd);
   RES = sc ? {id: b.id, b, sc, lg} : null;
   if (!sc) return '';
@@ -1631,6 +1766,14 @@ function resScale(s) {
   const B = rband(s), L = ['Limiet','Krap','Op doel','Reserve','Veel'], seq = RBANDS.slice().reverse();
   return '<div class="rs-scale static" style="--sc:' + B.c + '" aria-hidden="true"><span class="rs-track">' + seq.map(x => '<i style="background:' + (x === B ? x.c : x.t) + '"></i>').join('') +
     '<b class="rs-mk" style="transition:none;left:clamp(0px, calc(' + s + '% - 8px), calc(100% - 16px))"></b></span><span class="rs-labs">' + L.map((n,i) => '<span' + (seq[i] === B ? ' class="on"' : '') + '>' + n + '</span>').join('') + '</span></div>';
+}
+function kmTable(p) {
+  if (!p.kms || p.kms.length < 2) return '';
+  const ps = p.kms.filter(k => k.m >= 900).map(k => k.sec/(k.m/1000)), spread = ps.length > 1 ? Math.round(Math.max(...ps) - Math.min(...ps)) : 0;
+  return '<div class="rsp"><div class="r"><b>Per km</b><span class="xs mute" style="font-weight:600">' + (spread ? spread + ' s/km verschil' : '') + '</span></div><table class="tb"><tr><th>Km</th><th>Tempo</th><th>Doel</th><th>HS</th></tr>' +
+    p.kms.map((k, i) => { const kp = k.sec/(k.m/1000), dv = Math.round(p.target - kp);
+      return '<tr><td>' + (k.m < 900 ? fmt1(i + k.m/1000) : i + 1) + '</td><td><b>' + pace(kp) + '</b></td><td class="' + (Math.abs(dv) < 3 ? 'ok' : dv > 0 ? 'fast' : 'slow') + '">' + (Math.abs(dv) < 3 ? 'op doel' : Math.abs(dv) + ' s ' + (dv > 0 ? 'sneller' : 'langzamer')) + '</td><td>' + (k.hr ?? '–') + '</td></tr>'; }).join('') + '</table>' +
+    '<div class="xs mute" style="margin-top:6px">' + (spread >= 15 ? 'Je snelste en langzaamste km liggen ' + spread + ' s/km uit elkaar. Gelijkmatig lopen kost minder energie, dus probeer de eerste km niet sneller dan je doel te lopen.' : 'Mooi gelijkmatig gelopen.') + '</div></div>';
 }
 function openReserve(key) {
   if (!RES) return;
@@ -1662,6 +1805,7 @@ function openReserve(key) {
           : p.pct == null ? 'Gemiddeld ' + p.hr + ' bpm, maar zonder max hartslag kan de app dat niet beoordelen.'
           : 'Gemiddeld ' + p.hr + ' bpm na de eerste minuut, ' + Math.round(p.pct) + '% van je max. Je ' + ZNAME[p.z] + ' is ' + zr[0] + '–' + zr[1] + '%' + bpm(zr) + '. Onderin je zone telt als 75, midden als 50, bovenin als 25.') +
         part('Tempo', p.tempo, p.hrp != null ? '35%' : '100%', 'Je liep ' + pace(p.spk) + ' /km, je doel was ' + pace(p.target) + ' /km. Op doel telt als 50. Elke seconde per km sneller telt 5 punten op, elke seconde langzamer haalt er 5 af.') +
+        kmTable(p) +
         '<p class="note">' + mhrTxt + ' De eerste minuut van een blok telt niet mee voor je hartslag, want die loopt dan nog op.</p>';
     } else {
       const zr = Z.easy.hr;
@@ -1855,8 +1999,7 @@ async function boot() {
     try { D = await loadLive(); } catch(e) { D = {acts:[], runs:[], wellness:[], events:[]}; showMsg(esc(e.message), 'err'); }
   }
   rebuild(); renderAll(); showBanners();
-  autoPush();
-  analyzeRecent().then(ch => { if (ch) { rebuild(); renderAll(); autoPush(); } }).catch(() => {});
+  autoPush().catch(() => {}).then(() => analyzeRecent()).then(ch => { if (ch) { rebuild(); renderAll(); autoPush(); } }).catch(() => {});
 }
 function showBanners() {
   if (S.demo || !S.apiKey || !D.noThreshold || !VD || S.target === 'hr') return;
