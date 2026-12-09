@@ -71,6 +71,16 @@ header{padding:calc(env(safe-area-inset-top) + 18px) 0 6px}
 .rsp .r b{font-weight:700}.rsp .r span{font-weight:700;font-variant-numeric:tabular-nums}
 .rsp .bar i{background:var(--acc)}
 .rsp.off .r b,.rsp.off .r span{color:var(--mute);font-weight:600}
+.rtot,.rrow{appearance:none;border:0;width:100%;text-align:left;cursor:pointer;display:flex;align-items:center;gap:12px;font:inherit;color:inherit}
+.rtot{background:var(--rt);border-radius:16px;padding:14px;margin-bottom:6px}
+.rtot .rnum{font-size:34px;font-weight:800;letter-spacing:-.03em;color:var(--rc);font-variant-numeric:tabular-nums;min-width:52px}
+.rrow{background:none;padding:11px 0;border-top:1px solid var(--line)}
+.rb{flex:none;width:38px;height:38px;border-radius:50%;color:#fff;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center;font-variant-numeric:tabular-nums}
+.rtx{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.rtx b{font-weight:700;font-size:15px}.rtx span{font-size:13px;color:var(--mute);line-height:1.35}
+.rtot .rtx b{color:var(--rc);font-size:17px}.rtot .rtx span{color:var(--ink)}
+.chev{color:var(--mute);font-size:20px;flex:none}
+.rtot:focus-visible,.rrow:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.htop,.htop *,.rs,.rs *{transition:none!important}}
 .view{display:none}.view.on{display:block}
 /* week strip */
@@ -430,6 +440,7 @@ const DEF = {apiKey:'', athlete:'0', days:[2,4,0], startMin:90, target:'pace', m
 let S = {...DEF};
 try { const raw = JSON.parse(localStorage.getItem('lc_settings') || '{}'); S = {...DEF, ...raw}; if (!raw.v3) { S.target = 'pace'; S.margin = S.margin || 'normaal'; S.v2 = S.v3 = true; } if (!raw.v4) { S.goal = {on:true, km:16, date:'2027-01-24'}; S.v4 = true; } } catch(e) {}
 if (!S.qplan) S.qplan = {};
+if (S.pr5k && !S.pr5kDate) S.pr5kDate = ymd(midnight());
 const save = () => { try { localStorage.setItem('lc_settings', JSON.stringify(S)); } catch(e) {} };
 
 /* ========== intervals.icu ========== */
@@ -465,7 +476,8 @@ async function loadLive() {
   const wellness = (well || []).map(x => ({date: x.id, ctl: x.ctl, atl: x.atl, hrv: x.hrv, rhr: x.restingHR, sleepScore: x.sleepScore, sleepSecs: x.sleepSecs}))
     .sort((a,b) => a.date < b.date ? -1 : 1);
   const events = (evs || []).map(e => ({id: e.id, date: String(e.start_date_local || '').slice(0,10), name: e.name || ''}));
-  return {acts: all, runs, wellness, events, noThreshold};
+  const maxHrSet = ss && typeof ss.max_hr === 'number' && ss.max_hr > 120 ? ss.max_hr : null;
+  return {acts: all, runs, wellness, events, noThreshold, maxHr: maxHrSet};
 }
 /* sporten */
 const CAT = {run:{n:'Hardlopen', c:'#1d3fbf'}, kracht:{n:'Kracht', c:'#f08a3c'}, fiets:{n:'Fietsen', c:'#1f9d61'}, overig:{n:'Overig', c:'#98a2b3'}};
@@ -504,7 +516,7 @@ function demoData() {
     if (i <= 41) wellness.push({date: ymd(d), ctl: +ctl.toFixed(1), atl: +atl.toFixed(1), hrv: Math.round(52+rnd()*10), rhr: Math.round(49+rnd()*3), sleepScore: 66 + (i*37) % 23, sleepSecs: (6.4 + ((i*13) % 17)/10)*3600});
   }
   acts.sort(byNewest);
-  return {acts, runs: acts.filter(a => a.cat === 'run'), wellness, events: []};
+  return {acts, runs: acts.filter(a => a.cat === 'run'), wellness, events: [], maxHr: 195};
 }
 
 /* ========== tempo: VDOT (Daniels) ========== */
@@ -514,27 +526,49 @@ const vdotOf = (m, min) => vo2(m/min) / pmax(min);
 const paceAt = (vd, p) => { const c = 4.60 + p*vd; const v = (-0.182258 + Math.sqrt(0.182258**2 + 4*0.000104*c)) / (2*0.000104); return 60000 / v; };
 const predict = (vd, m) => { let lo = m/600, hi = m/50; for (let i = 0; i < 60; i++) { const mid = (lo+hi)/2; if (vdotOf(m, mid) > vd) lo = mid; else hi = mid; } return (lo+hi)/2*60; };
 function baseVdot(runs) {
-  const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (m) return {vd: clamp(vdotOf(5000, (+m[1]*60 + +m[2])/60), 20, 85), src: 'je 5 km-tijd van ' + S.pr5k, from: null};
   const cut = ymd(addDays(midnight(), -56));
   let best = null;
-  for (const r of runs) if (r.date >= cut && r.km >= 3 && r.min >= 12) { const v = vdotOf(r.km*1000, r.min); if (!best || v > best.v) best = {v, r}; }
-  return best ? {vd: clamp(best.v, 20, 85), src: 'je snelste recente run (' + best.r.km.toFixed(1) + ' km op ' + fdate(best.r.date) + ')', est: true, from: best.r.date} : null;
+  const cand = (v, src, from, kind) => { if (!best || v > best.v) best = {v, src, from, kind}; };
+  for (const r of runs) {
+    if (r.date < cut) continue;
+    if (r.km >= 3 && r.min >= 12) cand(vdotOf(r.km*1000, r.min), 'je snelste recente run (' + kmFmt(r.km) + ' km op ' + fdate(r.date) + ')', r.date, 'run');
+    const an = anOf(r.id);
+    if (an) for (const L of an.laps) if (L.m >= 3000 && L.sec >= 720) cand(vdotOf(L.m, L.sec/60), 'je ' + kmFmt(L.m/1000) + ' km-ronde van ' + mmss(L.sec) + ' op ' + fdate(r.date), r.date, 'lap');
+  }
+  const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (m) { const v = vdotOf(5000, (+m[1]*60 + +m[2])/60); if (!best || v >= best.v) best = {v, src: 'je 5 km-tijd van ' + S.pr5k, from: S.pr5kDate || null, kind: 'pr'}; }
+  return best ? {vd: clamp(best.v, 20, 85), src: best.src, from: best.from, kind: best.kind, est: best.kind === 'run'} : null;
 }
-// Intervallen die licht of heel licht voelden maken je zones iets sneller: +0,5 VDOT (ongeveer 3 s/km), hooguit eens per 14 dagen, maximaal +2.
+// Zones die meegroeien: na elke intervaltraining uit je plan kijkt de app naar de reserve (zie hieronder bij reserve).
+// Veel reserve +1 VDOT (ca. 6 s/km), reserve +0,5 (ca. 3 s/km), op de limiet -0,5. Hooguit eens per 14 dagen, totaal tussen -2 en +2.
+// Zonder rondes of hartslag geldt de oude regel: voelde licht of heel licht = +0,5.
 function fitnessVdot(runs) {
   const b = baseVdot(runs); if (!b) return null;
-  const today = ymd(midnight()), from = b.from || ymd(addDays(planBase(), -1));
-  let last = null, n = 0;
+  const today = ymd(midnight()), from = b.from || ymd(addDays(planBase(), -1)), log = {};
+  let adj = 0, last = null;
   for (const d of Object.keys(S.qplan || {}).sort()) {
-    if (d <= from || d > today) continue;
+    if (d > today) continue;
     const r = runs.find(x => x.date === d); if (!r) continue;
-    const v = S.fb[r.id] ?? r.rpe; if (v == null || v > 4) continue;
-    if (last && parse(d) - parse(last) < 14*DAY - 1) continue;
-    last = d; n++;
+    const vd = clamp(b.vd + adj, 20, 85);
+    if (d <= from) { log[d] = {vd, before: true}; continue; }
+    const sc = scoreRun(r, vd);
+    let step = 0, why = 'reserve';
+    if (sc && sc.score != null && sc.interval) step = sc.score >= 80 ? 1 : sc.score >= 60 ? .5 : sc.score < 20 ? -.5 : 0;
+    else { const v = S.fb[r.id] ?? r.rpe; step = v != null && v <= 4 ? .5 : 0; why = 'gevoel'; }
+    if (step && last && parse(d) - parse(last) < 14*DAY - 1) { log[d] = {vd, step: 0, wait: true, why}; continue; }
+    const na = clamp(adj + step, -2, 2), real = na - adj;
+    log[d] = {vd, step: real, why, cap: !!step && !real};
+    if (real) { adj = na; last = d; }
   }
-  const bonus = Math.min(2, n*0.5);
-  return {...b, base: b.vd, vd: clamp(b.vd + bonus, 20, 85), bonus};
+  // rustige tempo's: zat je hartslag in 2 van je laatste 3 rustige stukken boven je rustige zone, dan 5 s/km langzamer
+  const cut = ymd(addDays(midnight(), -21)), easy = [];
+  if (maxHr()) for (const r of runs) {
+    if (r.date < cut || easy.length >= 3) continue;
+    const sc = scoreRun(r, clamp(b.vd + adj, 20, 85)), p = sc && sc.pieces.find(x => x.kind === 'easy' && x.first && x.score != null);
+    if (p) easy.push(p.score);
+  }
+  const easyAdj = easy.length >= 2 && easy.filter(x => x < 25).length >= 2 ? 5 : 0;
+  return {...b, from, base: b.vd, vd: clamp(b.vd + adj, 20, 85), bonus: adj, log, easyAdj};
 }
 
 /* ========== zones en workouts ========== */
@@ -549,7 +583,7 @@ const Z = {
 };
 const HARDZ = ['tempo','thr','vo2','spr'];
 let VD = null;
-const zPace = z => VD ? [paceAt(VD.vd, Z[z].p[0]), paceAt(VD.vd, Z[z].p[1])] : null;
+const zPace = z => { if (!VD) return null; const e = z === 'easy' ? VD.easyAdj || 0 : 0; return [paceAt(VD.vd, Z[z].p[0]) + e, paceAt(VD.vd, Z[z].p[1]) + e]; };
 const usePace = z => VD && (S.target === 'pace' || (S.target === 'smart' && HARDZ.includes(z)));
 const MARG = {smal:{e:8,h:5}, normaal:{e:15,h:8}, ruim:{e:25,h:12}};
 const CUE = {rec:'Herstel', easy:'Rustig', steady:'Duurtempo', tempo:'Tempo', thr:'Drempel', vo2:'Snel', spr:'Versnelling'};
@@ -770,7 +804,7 @@ function context(D, R) {
   if (goalOn()) {
     notes.push('Doel: ' + kmFmt(S.goal.km) + ' km op ' + fdate(S.goal.date) + '. De lange run groeit van ' + kmFmt(ladderKm(0)) + ' naar ' + kmFmt(S.goal.km) + ' km, met een lichtere week 4 en 7.');
     notes.push('Intervallen: twee keer drempel en één keer VO2max per drie weken, met elke opbouwweek iets meer herhalingen.');
-    notes.push('Voelen je intervallen licht of heel licht, dan worden je tempozones iets sneller (hooguit eens per twee weken).');
+    notes.push('Na elke intervaltraining krijgt elk blok een reservescore. Veel reserve maakt je tempozones sneller, op de limiet langzamer (hooguit eens per twee weken).');
   } else notes.push('Elke vierde week is een herstelweek, de achtste week sluit af met een 5 km-test.');
   return {t, cur, base, f, notes};
 }
@@ -827,18 +861,30 @@ function genWeek(mon, C, R) {
 /* ========== state ========== */
 let D, R, C, WEEKS = {}, SEL = ymd(midnight());
 function rebuild() {
-  VD = fitnessVdot(D.runs);
-  R = readiness(D.wellness, D.runs);
-  C = context(D, R);
-  WEEKS = {};
-  const bStart = blockStart(weekInfo(C.cur));
-  for (let i = 0; i < 9; i++) { const m = addDays(bStart, 7*i); WEEKS[ymd(m)] = genWeek(m, C, R); }
-  for (const m of [C.cur, addDays(C.cur, 7)]) if (!WEEKS[ymd(m)]) WEEKS[ymd(m)] = genWeek(m, C, R);
-  // onthoud welke dagen een intervaltraining hadden (voor zones die meegroeien)
-  const today = ymd(C.t), cut = ymd(addDays(C.t, -90));
-  for (const s of allSessions()) if (s.type === 'Intervallen' && !s.skipped && s.date <= today) S.qplan[s.date] = 1;
-  for (const d of Object.keys(S.qplan)) if (d < cut) delete S.qplan[d];
+  for (let pass = 0; pass < 2; pass++) {
+    const before = JSON.stringify(S.qplan);
+    VD = fitnessVdot(D.runs);
+    R = readiness(D.wellness, D.runs);
+    C = context(D, R);
+    WEEKS = {};
+    const bStart = blockStart(weekInfo(C.cur));
+    for (let i = 0; i < 9; i++) { const m = addDays(bStart, 7*i); WEEKS[ymd(m)] = genWeek(m, C, R); }
+    for (const m of [C.cur, addDays(C.cur, 7)]) if (!WEEKS[ymd(m)]) WEEKS[ymd(m)] = genWeek(m, C, R);
+    // onthoud welke dagen een intervaltraining hadden, en met welke zone (voor de reserve en zones die meegroeien)
+    const today = ymd(C.t), wk = ymd(C.cur), cut = ymd(addDays(C.t, -90));
+    for (const s of allSessions()) {
+      if (s.skipped || s.date > today || s.date < wk) continue;
+      if (s.type === 'Intervallen') S.qplan[s.date] = mainOf(s);
+      else if (S.qplan[s.date]) delete S.qplan[s.date];
+    }
+    for (const d of Object.keys(S.qplan)) if (d < cut) delete S.qplan[d];
+    if (JSON.stringify(S.qplan) === before) break;
+  }
   save();
+}
+function mainOf(s) {
+  for (const b of s.blocks) if (b.label === 'Main set') { const x = b.steps.find(y => y.z !== 'rec' && !y.open); if (x) return x.spk ? {z: x.z, spk: x.spk} : {z: x.z}; }
+  return {z: 'thr'};
 }
 const allSessions = () => Object.values(WEEKS).flat();
 const runsOn = ds => D.runs.filter(r => r.date === ds);
@@ -999,12 +1045,25 @@ function renderPlan() {
   $('#syncNote').textContent = S.demo ? 'In demo-modus wordt niets verstuurd.' : S.lastSig === sig(pushable()) ? 'Je plan staat in intervals.icu en gaat bij de volgende sync naar je horloge.' : 'Er zijn wijzigingen die nog niet verstuurd zijn.';
 }
 
+function raceNote() {
+  const gain = VD.bonus ? Math.round(paceAt(VD.base, .88) - paceAt(VD.vd, .88)) : 0, dir = gain > 0 ? 'sneller' : 'langzamer';
+  let t = 'Gebaseerd op ' + VD.src + '.';
+  if (gain) {
+    const steps = Object.entries(VD.log || {}).filter(([d, x]) => x.step);
+    if (steps.length === 1) {
+      const [d, x] = steps[0], r = D.runs.find(y => y.date === d), sc = r && x.why === 'reserve' ? scoreRun(r, x.vd) : null;
+      t += ' Je intervaltraining van ' + fdate(d) + (sc && sc.score != null ? ' had reserve ' + sc.score : ' voelde licht') + ', dus je zones staan ' + Math.abs(gain) + ' s/km ' + dir + '.';
+    } else t += ' Door je intervaltrainingen sinds ' + fdate(VD.from) + ' staan je zones ' + Math.abs(gain) + ' s/km ' + dir + '.';
+  }
+  if (VD.easyAdj) t += ' Je hartslag zat bij je rustige stukken vaak boven je rustige zone, dus je rustige tempo is ' + VD.easyAdj + ' s/km langzamer.';
+  if (VD.est) t += goalOn() ? ' Rustige runs geven een voorzichtige schatting: vul een recente 5 km-tijd in voor nauwkeurigere zones.' : ' Rustige runs geven een voorzichtige schatting: vul een 5 km-tijd in of doe de test in week 8.';
+  return t;
+}
 function renderStats() {
   if (VD) {
     const L = [['5 km',5000],['10 km',10000],['Halve marathon',21097.5],['Marathon',42195]];
     $('#race').innerHTML = L.map(([n,m]) => { const s = predict(VD.vd, m); return '<div><span>' + n + '</span><b>' + mmss(s) + '</b><span>' + pace(s/(m/1000)) + ' /km</span></div>'; }).join('');
-    const gain = VD.bonus ? Math.round(paceAt(VD.base, .88) - paceAt(VD.vd, .88)) : 0;
-    $('#raceNote').textContent = 'Gebaseerd op ' + VD.src + '.' + (gain ? ' Je intervallen gingen makkelijk, dus je zones staan ' + gain + ' s/km sneller.' : '') + (VD.est && !goalOn() ? ' Rustige runs geven een voorzichtige schatting: vul een 5 km-tijd in of doe de test in week 8.' : VD.est ? ' Rustige runs geven een voorzichtige schatting: vul een recente 5 km-tijd in voor nauwkeurigere zones.' : '');
+    $('#raceNote').textContent = raceNote();
     $('#zones').innerHTML = '<div class="z"><i style="background:var(--ink)"></i><span>Drempeltempo<span class="xs mute"> · voor intervals.icu</span></span><b>' + pace(paceAt(VD.vd, .88)) + '</b></div>' + Object.entries(Z).map(([k,z]) => { const p = zPace(k); return '<div class="z"><i style="background:' + z.c + '"></i><span>' + z.n + '<span class="xs mute"> · ' + z.hr[0] + '–' + z.hr[1] + '% HR</span></span><b>' + pace(p[1]) + '–' + pace(p[0]) + '</b></div>'; }).join('');
   } else {
     $('#race').innerHTML = '';
@@ -1169,7 +1228,7 @@ function demoDetail(b) {
   const sec = Math.round(b.min*60), dt = 2, n = Math.floor(sec/dt), isRun = b.cat === 'run', isRide = b.cat === 'fiets', strength = b.cat === 'kracht';
   const vb = b.km > 0 ? b.km*1000/sec : 0, ivl = /Interval/i.test(b.name);
   const segs = [];
-  if (ivl) { let t = 0; segs.push({type:'RECOVERY', s:0, e:t += 720/dt, f:.9}); for (let k = 0; k < 8; k++) { segs.push({type:'WORK', s:t, e:t += 60/dt, f:1.32}); segs.push({type:'RECOVERY', s:t, e:t += 90/dt, f:.78}); } segs.push({type:'RECOVERY', s:t, e:n, f:.85}); }
+  if (ivl) { let t = 0; segs.push({type:'RECOVERY', s:0, e:t += 720/dt, f:.9}); for (let k = 0; k < 4; k++) { segs.push({type:'WORK', s:t, e:t += 240/dt, f:1.2}); segs.push({type:'RECOVERY', s:t, e:t += 120/dt, f:.78}); } segs.push({type:'RECOVERY', s:t, e:n, f:.85}); }
   const fAt = i => { const g = segs.find(x => i >= x.s && i < x.e); return g ? g.f : 1; };
   const time = [], distance = [], v = [], hr = [], alt = [], cad = [], watts = [], ll = [];
   let d = 0, h = strength ? 95 : 105;
@@ -1244,6 +1303,7 @@ async function openActivity(id, back) {
   let det;
   try { det = await getDetail(b); } catch(e) { $('#sheetBody').innerHTML = head + '<div class="banner err">' + esc(e.message) + '</div>'; return; }
   if (!document.body.classList.contains('open-sheet')) return;
+  if (b.cat === 'run' && !anOf(b.id)) { anBox()[b.id] = summarize(b, det); saveAn(); }
   $('#sheetBody').innerHTML = head + detailHtml(b, det);
   wireDetail(det);
 }
@@ -1269,6 +1329,7 @@ function detailHtml(b, det) {
     ? [[km.toFixed(2).replace('.', ','), 'km'], [mmss(mov), 'tijd'], usePaceX ? [pace(1000/spd), 'gem. /km'] : [fmt1(spd*3.6), 'gem. km/u']]
     : [[mmss(mov), 'tijd'], [avgHr ? Math.round(avgHr) : '–', 'gem. hartslag'], [a.calories || b.kcal ? Math.round(a.calories || b.kcal) : '–', 'kcal']];
   let h = '<div class="dhero">' + hero.map(([v,l]) => '<div><b>' + v + '</b><span>' + l + '</span></div>').join('') + '</div>';
+  if (isRun) h += reserveHtml(b);
 
   // 2. statistieken, in vaste volgorde
   let t = '';
@@ -1403,6 +1464,216 @@ function wireDetail(det) {
   box.addEventListener('pointermove', move);
   box.addEventListener('pointerdown', move);
 }
+/* ========== reserve: hoeveel had je over, per blok en per training ==========
+   Snel blok (2 min of langer): hartslag 65% (na de eerste minuut, tegenover je zone) en tempo 35% (tegenover je doel).
+   Rustig stuk (5 min of langer): alleen hartslag, het inlopen pas na de eerste 5 minuten.
+   Training: 70% gemiddelde van de blokken, 30% gevoel. Hoog = makkelijk.
+   0-19 op de limiet, 20-39 krap, 40-59 op doel, 60-79 reserve, 80-100 veel reserve. */
+const RBANDS = [
+  {min:80, n:'Veel reserve', c:'#137a4b', t:'#d3eee1'},
+  {min:60, n:'Reserve', c:'var(--fris)', t:'#e3f4ec'},
+  {min:40, n:'Op doel', c:'var(--normaal)', t:'var(--acc2)'},
+  {min:20, n:'Krap', c:'var(--letop)', t:'#fdf1dc'},
+  {min:0, n:'Op de limiet', c:'var(--moe)', t:'#fbe7e5'}
+];
+const rband = s => RBANDS.find(b => s >= b.min);
+const ZNAME = {rec:'herstelzone', easy:'rustige zone', steady:'duurtempozone', tempo:'tempozone', thr:'drempelzone', vo2:'intervalzone', spr:'sprintzone'};
+const zMid = (vd, z) => (paceAt(vd, Z[z].p[0]) + paceAt(vd, Z[z].p[1])) / 2;
+function hrPoints(pct, zr) {
+  const lo = zr[0], hi = zr[1], P = [[lo-5,100],[lo,75],[(lo+hi)/2,50],[hi,25],[hi+5,0]];
+  if (pct <= P[0][0]) return 100;
+  for (let i = 1; i < P.length; i++) if (pct <= P[i][0]) { const [x0,y0] = P[i-1], [x1,y1] = P[i]; return y0 + (y1-y0)*(pct-x0)/(x1-x0); }
+  return 0;
+}
+function zoneWhere(pct, zr, z) {
+  const w = ZNAME[z], third = (zr[1]-zr[0])/3;
+  return pct < zr[0] ? 'onder je ' + w : pct > zr[1] ? 'boven je ' + w : pct < zr[0] + third ? 'onderin je ' + w : pct > zr[1] - third ? 'bovenin je ' + w : 'midden in je ' + w;
+}
+
+/* rondes en hartslag per run, bewaard op de telefoon (lc_an) zodat ze maar één keer opgehaald worden */
+const AN_KEY = 'lc_an', AN_V = 1, ANDEMO = {};
+let AN = {};
+try { const x = JSON.parse(localStorage.getItem(AN_KEY) || '{}'); if (x.v === AN_V && x.d) AN = x.d; } catch(e) {}
+const isLive = () => !S.demo && !!S.apiKey;
+const anBox = () => isLive() ? AN : ANDEMO;
+const anOf = id => anBox()[id] || null;
+function saveAn() {
+  if (!isLive()) return;
+  const cut = ymd(addDays(midnight(), -75));
+  for (const k of Object.keys(AN)) if (!AN[k] || !AN[k].date || AN[k].date < cut) delete AN[k];
+  try { localStorage.setItem(AN_KEY, JSON.stringify({v: AN_V, d: AN})); } catch(e) {}
+}
+function summarize(b, det) {
+  const a = det.a || {}, st = det.st || {}, T = st.time, H = st.heartrate;
+  const hrAfter = (s, e, skip) => {
+    if (!T || !H || s == null || e == null) return null;
+    const t0 = T[s] + skip, v = [];
+    for (let i = s; i <= Math.min(e, H.length-1); i++) if (T[i] >= t0 && H[i] > 40) v.push(H[i]);
+    return v.length >= 5 ? Math.round(mean(v)) : null;
+  };
+  const laps = (Array.isArray(a.icu_intervals) ? a.icu_intervals : [])
+    .filter(x => x && num(x.moving_time) && x.moving_time > 0 && num(x.distance) && x.distance > 0)
+    .map(x => { const s = num(x.start_index) ? x.start_index : null, e = num(x.end_index) ? x.end_index : null;
+      return {type: String(x.type || ''), sec: x.moving_time, m: x.distance, s,
+        hr: hrAfter(s, e, 60), hr5: x.moving_time >= 420 ? hrAfter(s, e, 300) : null, hrAvg: num(x.average_heartrate) ? Math.round(x.average_heartrate) : null}; })
+    .sort((p,q) => (p.s ?? 0) - (q.s ?? 0));
+  return {date: b.date, laps, hrRun: T && H ? hrAfter(0, H.length-1, 300) : null, maxHr: num(a.athlete_max_hr) ? a.athlete_max_hr : null};
+}
+let anBusy = false;
+async function analyzeRecent() {
+  if (anBusy || !D || !D.runs) return false;
+  anBusy = true;
+  const cut = ymd(addDays(midnight(), -56)), box = anBox(), live = isLive();
+  const todo = D.runs.filter(r => r.date >= cut && r.min >= 10 && !box[r.id]).slice(0, 30);
+  let changed = false;
+  const one = async r => {
+    try {
+      let det;
+      if (!live) det = demoDetail(r);
+      else {
+        const id = encodeURIComponent(r.id);
+        const [a, st] = await Promise.all([req('/activity/' + id + '?intervals=true'), req('/activity/' + id + '/streams.json?types=time,heartrate').catch(() => [])]);
+        det = {a: a || {}, st: normStreams(st)};
+      }
+      box[r.id] = summarize(r, det); changed = true;
+    } catch(e) {}
+  };
+  for (let i = 0; i < todo.length; i += 3) await Promise.all(todo.slice(i, i+3).map(one));
+  if (changed) saveAn();
+  anBusy = false;
+  return changed;
+}
+function maxHr() {
+  if (D && num(D.maxHr)) return D.maxHr;
+  const v = Object.values(anBox()).map(x => x && x.maxHr).filter(num);
+  return v.length ? Math.max(...v) : null;
+}
+// snelle blokken: rondes van 2 min of langer die intervals.icu als WORK ziet, of die duidelijk sneller zijn dan de rest
+function workLaps(an) {
+  const L2 = an.laps.filter(L => L.sec >= 120);
+  if (L2.length < 2) return [];
+  const ps = L2.map(L => L.sec/(L.m/1000)).sort((a,b) => a-b), med = ps[Math.floor(ps.length/2)];
+  return L2.filter(L => L.type === 'WORK' || L.sec/(L.m/1000) <= med*0.92);
+}
+function blockScore(L, z, target, mhr) {
+  const spk = L.sec/(L.m/1000), diff = target - spk, tempo = clamp(50 + 5*diff, 0, 100);
+  const hr = L.hr ?? L.hrAvg, pct = hr && mhr ? hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z[z].hr) : null;
+  return {kind:'fast', z, sec: L.sec, m: L.m, spk, target, diff, tempo, hr, pct, hrp, score: Math.round(hrp != null ? .65*hrp + .35*tempo : tempo)};
+}
+function easyPiece(o, hr, skip5, mhr) {
+  const pct = hr && mhr ? hr/mhr*100 : null, hrp = pct != null ? hrPoints(pct, Z.easy.hr) : null;
+  return {kind:'easy', z:'easy', hr, skip5, pct, hrp, score: hrp != null ? Math.round(hrp) : null, ...o};
+}
+function scoreRun(r, vd) {
+  const an = anOf(r.id); if (!an || !vd) return null;
+  const mhr = maxHr(), q = S.qplan ? S.qplan[r.date] : null, ses = sessionOn(r.date);
+  const isTest = r.date === TEST5K.date || (ses && ses.type === 'Test' && runsOn(r.date).length > 0);
+  const work = workLaps(an);
+  let z = q && q.z ? q.z : null, fixed = q && q.spk ? q.spk : null;
+  if (isTest) { z = 'vo2'; fixed = r.date === TEST5K.date ? TEST5K.sec/5 : predict(vd, 5000)/5; }
+  if (!z && work.length) { const p = mean(work.map(L => L.sec/(L.m/1000))); z = ['steady','tempo','thr','vo2'].reduce((b,k) => Math.abs(zMid(vd,k) - p) < Math.abs(zMid(vd,b) - p) ? k : b, 'thr'); }
+  const pieces = [], first = an.laps[0], lastL = an.laps[an.laps.length-1];
+  if (work.length) {
+    let k = 0;
+    for (const L of an.laps) {
+      if (work.includes(L)) { const p = blockScore(L, z, fixed || zMid(vd, z), mhr); p.title = isTest && work.length === 1 ? kmFmt(L.m/1000) + ' km test' : 'Blok ' + (++k); pieces.push(p); }
+      else if (L.sec >= 300) {
+        const isFirst = L === first, h5 = isFirst && L.hr5 != null;
+        pieces.push(easyPiece({title: isFirst ? 'Inlopen' : L === lastL ? 'Uitlopen' : 'Rustig stuk', sec: L.sec, m: L.m, spk: L.sec/(L.m/1000), first: isFirst}, h5 ? L.hr5 : (L.hr ?? L.hrAvg), h5, mhr));
+      }
+    }
+  } else if (r.km > 0.5) {
+    pieces.push(easyPiece({title: 'Rustige run', sec: r.min*60, m: r.km*1000, spk: r.min*60/r.km, first: true, whole: true}, an.hrRun ?? r.hr, an.hrRun != null, mhr));
+  }
+  const fast = pieces.filter(p => p.kind === 'fast'), base = fast.length ? fast : pieces.filter(p => p.score != null);
+  const rpe = S.fb[r.id] ?? r.rpe, gevoel = rpe != null ? clamp(100 - rpe*10, 0, 100) : null;
+  if (!base.length) return {pieces, score: null, mhr, z, isTest, rpe, gevoel, interval: false};
+  const avg = mean(base.map(p => p.score));
+  return {pieces, avg, rpe, gevoel, score: Math.round(gevoel != null ? .7*avg + .3*gevoel : avg), mhr, z, isTest, interval: !!q && fast.length > 0 && !isTest};
+}
+
+/* reserve in het detailscherm, met een Waarom-scherm per blok */
+let RES = null;
+const thrPace = vd => paceAt(vd, .88);
+function effectTxt(sc, lg, r) {
+  if (sc.isTest) return VD && VD.kind === 'lap' && VD.from === r.date ? 'Deze test is nu de basis voor je zones.' : VD && VD.kind === 'pr' ? 'Je zones rekenen met je ingevulde 5 km-tijd van ' + S.pr5k + '.' : 'Een testloop telt mee als basis voor je zones.';
+  if (lg && lg.before) return 'Deze training was vóór je huidige basis, dus telt niet meer mee voor je zones.';
+  if (lg && lg.step) return 'Je zones werden ongeveer ' + Math.abs(Math.round(thrPace(lg.vd) - thrPace(lg.vd + lg.step))) + ' s/km ' + (lg.step > 0 ? 'sneller' : 'langzamer') + '.';
+  if (lg && lg.wait) return 'Je zones blijven gelijk: ze zijn minder dan twee weken geleden al aangepast.';
+  if (lg && lg.cap) return 'Je zones blijven gelijk: ze staan al op het maximum voor deze periode.';
+  if (lg) return 'Je zones blijven gelijk.';
+  const e = sc.pieces.find(p => p.kind === 'easy' && p.first && p.score != null);
+  if (sc.pieces.some(p => p.kind === 'fast')) return 'Telt niet mee voor je zones, want dit was geen intervaltraining uit je plan.';
+  if (e && e.score < 25) return 'Je hartslag zat boven je rustige zone. Gebeurt dat 2 van de 3 keer, dan worden je rustige tempo\'s 5 s/km langzamer.';
+  return 'Mooi rustig gelopen.';
+}
+const pieceTitle = p => p.title + ' · ' + mmss(p.sec) + (p.m >= 300 && p.spk ? ' op ' + pace(p.spk) : '');
+function pieceLine(p) {
+  if (p.kind === 'fast') {
+    const t = Math.abs(p.diff) < 2 ? 'Op doeltempo' : Math.round(Math.abs(p.diff)) + ' s/km ' + (p.diff > 0 ? 'sneller' : 'langzamer') + ' dan je doel';
+    return t + (p.pct != null ? ', hartslag ' + p.hr + ' en dus ' + zoneWhere(p.pct, Z[p.z].hr, p.z) : p.hr ? ', geen max hartslag bekend' : ', geen hartslag gemeten') + '.';
+  }
+  return p.pct != null ? 'Hartslag ' + p.hr + (p.skip5 ? ' na de eerste 5 minuten' : '') + ', ' + zoneWhere(p.pct, Z.easy.hr, 'easy') + '.' : 'Geen hartslag gemeten.';
+}
+function reserveHtml(b) {
+  const lg = VD && VD.log ? VD.log[b.date] : null, vd = lg ? lg.vd : VD ? VD.vd : null;
+  const sc = scoreRun(b, vd);
+  RES = sc ? {id: b.id, b, sc, lg} : null;
+  if (!sc) return '';
+  if (sc.score == null) return '<div class="dsec"><h3>Reserve</h3><p class="note">' + (sc.mhr ? 'Geen hartslag in deze run, dus geen reservescore.' : 'Geen max hartslag bekend, dus geen reservescore. Zet je max hartslag in Garmin Connect, dan komt hij via intervals.icu binnen.') + '</p></div>';
+  const B = rband(sc.score);
+  return '<div class="dsec"><h3>Reserve <small>hoeveel je over had</small></h3>' +
+    '<button class="rtot" data-res="T" style="--rc:' + B.c + ';--rt:' + B.t + '"><span class="rnum">' + sc.score + '</span><span class="rtx"><b>' + B.n + '</b><span>' + esc(effectTxt(sc, lg, b)) + '</span></span><span class="chev">›</span></button>' +
+    sc.pieces.map((p, i) => p.score == null ? '' : '<button class="rrow" data-res="' + i + '"><span class="rb" style="background:' + rband(p.score).c + '">' + p.score + '</span><span class="rtx"><b>' + esc(pieceTitle(p)) + '</b><span>' + esc(pieceLine(p)) + '</span></span><span class="chev">›</span></button>').join('') +
+    '</div>';
+}
+function resScale(s) {
+  const B = rband(s), L = ['Limiet','Krap','Op doel','Reserve','Veel'], seq = RBANDS.slice().reverse();
+  return '<div class="rs-scale static" style="--sc:' + B.c + '" aria-hidden="true"><span class="rs-track">' + seq.map(x => '<i style="background:' + (x === B ? x.c : x.t) + '"></i>').join('') +
+    '<b class="rs-mk" style="transition:none;left:clamp(0px, calc(' + s + '% - 8px), calc(100% - 16px))"></b></span><span class="rs-labs">' + L.map((n,i) => '<span' + (seq[i] === B ? ' class="on"' : '') + '>' + n + '</span>').join('') + '</span></div>';
+}
+function openReserve(key) {
+  if (!RES) return;
+  const {sc, b, lg} = RES;
+  const big = s => '<div class="num" style="font-size:40px;line-height:1;margin-top:10px;color:' + rband(s).c + '">' + s + '<span class="mute" style="font-size:18px;font-weight:600"> /100</span></div>';
+  const part = (n, pts, w, txt) => '<div class="rsp' + (pts == null ? ' off' : '') + '"><div class="r"><b>' + n + (w ? ' <span class="xs mute" style="font-weight:600">· telt voor ' + w + '</span>' : '') + '</b><span>' + (pts == null ? 'geen data' : Math.round(pts) + '/100') + '</span></div>' +
+    (pts == null ? '' : '<div class="bar"><i style="width:' + Math.round(pts) + '%;background:' + rband(pts).c + '"></i></div>') + '<div class="xs mute" style="margin-top:6px">' + txt + '</div></div>';
+  const mhrTxt = sc.mhr ? 'Max hartslag ' + sc.mhr + ' bpm, uit intervals.icu. Klopt die niet, pas hem aan in Garmin Connect.' : 'Geen max hartslag bekend.';
+  const bpm = zr => sc.mhr ? ' (' + Math.round(zr[0]*sc.mhr/100) + '–' + Math.round(zr[1]*sc.mhr/100) + ' bpm)' : '';
+  let h;
+  if (key === 'T') {
+    const fast = sc.pieces.filter(p => p.kind === 'fast'), list = fast.length ? fast : sc.pieces.filter(p => p.score != null);
+    h = sheetHead('Training: ' + rband(sc.score).n, 'Reserve · ' + fdate(b.date)) + big(sc.score) + resScale(sc.score) +
+      '<p class="sm" style="margin:10px 0 6px">' + esc(effectTxt(sc, lg, b)) + '</p>' +
+      list.map(p => part(esc(pieceTitle(p)), p.score, null, esc(pieceLine(p)))).join('') +
+      part('Gemiddelde ' + (fast.length ? 'blokken' : 'stukken'), sc.avg, sc.gevoel != null ? '70%' : '100%', 'Het gemiddelde van de scores hierboven.') +
+      (sc.gevoel != null
+        ? part('Gevoel', sc.gevoel, '30%', 'Je gaf "' + RPEL[rpeIdx(sc.rpe)].toLowerCase() + '" op. Heel licht telt als 80, licht 60, goed 50, zwaar 30 en heel zwaar 10.')
+        : part('Gevoel', null, null, 'Nog geen gevoel opgegeven. Doe je dat bij Vandaag, dan telt het voor 30% mee.')) +
+      '<p class="note">' + mhrTxt + ' 0–19 op de limiet, 20–39 krap, 40–59 op doel, 60–79 reserve, 80–100 veel reserve. Na een intervaltraining uit je plan maakt veel reserve je zones ongeveer 6 s/km sneller, reserve 3 s/km sneller en op de limiet 3 s/km langzamer. Hooguit één aanpassing per twee weken.</p>';
+  } else {
+    const p = sc.pieces[+key]; if (!p || p.score == null) return;
+    h = sheetHead(esc(p.title) + ': ' + rband(p.score).n, 'Reserve · ' + fdate(b.date)) + big(p.score) + resScale(p.score) +
+      '<p class="sm" style="margin:10px 0 6px">' + esc(pieceTitle(p)) + '. ' + esc(pieceLine(p)) + '</p>';
+    if (p.kind === 'fast') {
+      const zr = Z[p.z].hr;
+      h += part('Hartslag', p.hrp, p.hrp != null ? '65%' : null,
+          p.hr == null ? 'Geen hartslag gemeten in dit blok, dus alleen je tempo telt.'
+          : p.pct == null ? 'Gemiddeld ' + p.hr + ' bpm, maar zonder max hartslag kan de app dat niet beoordelen.'
+          : 'Gemiddeld ' + p.hr + ' bpm na de eerste minuut, ' + Math.round(p.pct) + '% van je max. Je ' + ZNAME[p.z] + ' is ' + zr[0] + '–' + zr[1] + '%' + bpm(zr) + '. Onderin je zone telt als 75, midden als 50, bovenin als 25.') +
+        part('Tempo', p.tempo, p.hrp != null ? '35%' : '100%', 'Je liep ' + pace(p.spk) + ' /km, je doel was ' + pace(p.target) + ' /km. Op doel telt als 50. Elke seconde per km sneller telt 5 punten op, elke seconde langzamer haalt er 5 af.') +
+        '<p class="note">' + mhrTxt + ' De eerste minuut van een blok telt niet mee voor je hartslag, want die loopt dan nog op.</p>';
+    } else {
+      const zr = Z.easy.hr;
+      h += part('Hartslag', p.hrp, '100%', 'Gemiddeld ' + p.hr + ' bpm' + (p.skip5 ? ' na de eerste 5 minuten' : '') + ', ' + Math.round(p.pct) + '% van je max. Je rustige zone is ' + zr[0] + '–' + zr[1] + '%' + bpm(zr) + '. Onderin telt als 75, midden als 50, bovenin als 25.') +
+        '<p class="note">Bij rustige stukken telt alleen je hartslag, want tempo is hier geen doel. ' + mhrTxt + '</p>';
+    }
+  }
+  $('#sheetBody').innerHTML = '<button class="backbtn" data-resback="1">‹ ' + esc(b.name) + '</button>' + h;
+  const sh = $('#sheet'); if (sh) sh.scrollTop = 0;
+  setTimeout(() => { const x = $('#sheet .xbtn'); if (x) x.focus(); }, 30);
+}
+
 const agGo = n => { AGM = new Date(AGM.getFullYear(), AGM.getMonth() + n, 1); renderAgenda(); };
 {
   let sx = null, sy = null;
@@ -1479,6 +1750,8 @@ function applyChange(msg) { rebuild(); renderAll(); closeSheet(); autoPush(msg);
 document.addEventListener('click', async e => {
   const t = e.target.closest('button'); if (!t) { if (e.target.id === 'scrim') closeSheet(); return; }
   if (t.classList.contains('xbtn')) return closeSheet();
+  if (t.dataset.res) return openReserve(t.dataset.res);
+  if (t.dataset.resback) return RES && openActivity(RES.id, AGSEL);
   if (t.dataset.act) return openActivity(t.dataset.act, AGSEL);
   if (t.dataset.agback) return openAgDay(t.dataset.agback);
   if (t.dataset.open) return openWorkout(t.dataset.open);
@@ -1540,7 +1813,8 @@ function fillForm() {
 function readForm() {
   const key = $('#fKey').value.trim(), days = [...document.querySelectorAll('#fDays input:checked')].map(i => +i.value);
   if (key && !S.apiKey) $('#fDemo').checked = false;
-  S.apiKey = key; S.athlete = $('#fAth').value.trim() || '0'; S.pr5k = $('#f5k').value.trim();
+  S.apiKey = key; S.athlete = $('#fAth').value.trim() || '0';
+  const pr = $('#f5k').value.trim(); if (pr !== S.pr5k) S.pr5kDate = ymd(midnight()); S.pr5k = pr;
   S.startMin = clamp(+$('#fMin').value || 90, 45, 400); S.target = $('#fTarget').value; S.margin = $('#fMargin').value;
   S.auto = $('#fAuto').checked; S.demo = $('#fDemo').checked; S.days = days.length ? days : [2,4,0];
   S.goal = {on: $('#fGoal').checked, km: clamp(half(parseFloat(String($('#fGoalKm').value).replace(',', '.')) || 16), 5, 42), date: $('#fGoalDate').value || (S.goal && S.goal.date) || ''};
@@ -1582,6 +1856,7 @@ async function boot() {
   }
   rebuild(); renderAll(); showBanners();
   autoPush();
+  analyzeRecent().then(ch => { if (ch) { rebuild(); renderAll(); autoPush(); } }).catch(() => {});
 }
 function showBanners() {
   if (S.demo || !S.apiKey || !D.noThreshold || !VD || S.target === 'hr') return;
