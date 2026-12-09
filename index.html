@@ -1586,8 +1586,38 @@ function tAtDist(an, dist) {
   while (hi - lo > 1) { const m = (lo+hi) >> 1; if (Dd[m] >= dist) hi = m; else lo = m; }
   return T[lo] + (dist - Dd[lo]) / ((Dd[hi] - Dd[lo]) || 1) * (T[hi] - T[lo]);
 }
+// bewegingstijd: een stuk telt alleen als je echt beweegt (minstens 0,6 m/s en geen gat van meer dan 10 s, zoals een auto-pauze)
+const MOVC = new WeakMap();
+function movInfo(an) {
+  let m = MOVC.get(an); if (m) return m;
+  const T = an.t, Dd = an.d, mv = [true], mt = [0];
+  let vPrev = 0;
+  for (let i = 1; i < T.length; i++) {
+    const dt = T[i] - T[i-1], dd = Dd[i] - Dd[i-1], ok = dt > 0 && dt <= 10 && dd / dt >= 0.6;
+    // na een auto-pauze (gat in de tijd): alleen het stukje dat je nog liep telt mee, geschat met je tempo van daarvoor
+    const part = ok ? dt : dt > 10 && vPrev > 0.6 ? Math.min(dt, dd / vPrev) : 0;
+    if (ok) vPrev = dd / dt;
+    mv.push(ok); mt.push(mt[i-1] + part);
+  }
+  m = {mv, mt}; MOVC.set(an, m); return m;
+}
+function mtAt(an, t) {
+  const T = an.t, mt = movInfo(an).mt, n = T.length;
+  if (t <= T[0]) return 0; if (t >= T[n-1]) return mt[n-1];
+  let lo = 0, hi = n-1; while (hi - lo > 1) { const k = (lo+hi) >> 1; if (T[k] <= t) lo = k; else hi = k; }
+  return mt[lo] + (mt[hi] > mt[lo] ? (t - T[lo]) / ((T[hi] - T[lo]) || 1) * (mt[hi] - mt[lo]) : 0);
+}
+const movSec = (an, t0, t1) => mtAt(an, t1) - mtAt(an, t0);
+// het moment waarop je, vanaf t0, sec seconden bewogen hebt
+function tAfterMoving(an, t0, sec) {
+  const T = an.t, mt = movInfo(an).mt, goal = mtAt(an, t0) + sec; let lo = 0, hi = T.length - 1;
+  if (mt[hi] < goal) return null;
+  while (hi - lo > 1) { const k = (lo+hi) >> 1; if (mt[k] >= goal) hi = k; else lo = k; }
+  return T[lo] + (goal - mt[lo]) / ((mt[hi] - mt[lo]) || 1) * (T[hi] - T[lo]);
+}
 function hrIn(an, t0, t1) {
-  const v = []; for (let i = 0; i < an.t.length; i++) { const t = an.t[i]; if (t < t0) continue; if (t > t1) break; if (an.h[i] > 40) v.push(an.h[i]); }
+  const mv = movInfo(an).mv, v = [];
+  for (let i = 0; i < an.t.length; i++) { const t = an.t[i]; if (t < t0) continue; if (t > t1) break; if (mv[i] && an.h[i] > 40) v.push(an.h[i]); }
   return v.length >= 3 ? Math.round(mean(v)) : null;
 }
 // snap naar een rondewissel van je horloge (bij voorkeur een stapwissel, niet de automatische ronde per km)
@@ -1633,7 +1663,7 @@ function planBlocks(an, mask, tpl) {
     let s = onset(an, mask, from, to);
     if (s == null) break;
     s = snapCut(an, s);
-    let e = tpl.on.m ? tAtDist(an, dAt(s) + tpl.on.m) : s + tpl.on.sec;
+    let e = tpl.on.m ? tAtDist(an, dAt(s) + tpl.on.m) : tAfterMoving(an, s, tpl.on.sec);
     if (e == null || e > end) e = end;
     e = Math.min(snapCut(an, e), end);
     if (e - s < 60) break;
@@ -1643,20 +1673,21 @@ function planBlocks(an, mask, tpl) {
 }
 function freeBlocks(an, mask) {
   const T = an.t, out = []; let s = null, last = null;
-  const close = () => { if (s != null && last - s >= 120) out.push({t0: snapCut(an, s), t1: snapCut(an, last)}); s = null; };
+  const mv = movInfo(an).mv;
+  const close = () => { if (s != null && movSec(an, s, last) >= 120) out.push({t0: snapCut(an, s), t1: snapCut(an, last)}); s = null; };
   for (let i = 0; i < T.length; i++) {
     if (mask[i]) { if (s == null) s = T[i]; last = T[i]; }
-    else if (s != null && T[i] - last > 30) close();
+    else if (s != null && mv[i] && movSec(an, last, T[i]) > 30) close();
   }
   close();
   return out;
 }
 function blockStats(an, b) {
-  const dAt = dAtFn(an), d0 = dAt(b.t0), d1 = dAt(b.t1), m = d1 - d0, sec = b.t1 - b.t0, kms = [];
+  const dAt = dAtFn(an), d0 = dAt(b.t0), d1 = dAt(b.t1), m = d1 - d0, sec = movSec(an, b.t0, b.t1), kms = [];
   let tk = b.t0;
-  for (let k = 1; d0 + k*1000 <= d1 + 5; k++) { const tt = Math.min(tAtDist(an, d0 + k*1000) ?? b.t1, b.t1); kms.push({sec: tt - tk, m: 1000, hr: hrIn(an, tk, tt)}); tk = tt; }
+  for (let k = 1; d0 + k*1000 <= d1 + 5; k++) { const tt = Math.min(tAtDist(an, d0 + k*1000) ?? b.t1, b.t1); kms.push({sec: movSec(an, tk, tt), m: 1000, hr: hrIn(an, tk, tt)}); tk = tt; }
   const rest = d1 - (d0 + kms.length*1000);
-  if (rest >= 200) kms.push({sec: b.t1 - tk, m: rest, hr: hrIn(an, tk, b.t1)});
+  if (rest >= 200) kms.push({sec: movSec(an, tk, b.t1), m: rest, hr: hrIn(an, tk, b.t1)});
   return {t0: b.t0, t1: b.t1, m, sec, spk: m > 0 ? sec/(m/1000) : 0, hr: hrIn(an, b.t0 + 60, b.t1) ?? hrIn(an, b.t0, b.t1), kms};
 }
 function tplFor(date) {
@@ -1679,13 +1710,13 @@ function segsOf(r) {
     gaps.push([prev, end]);
     gaps.forEach(([a, b], i) => {
       if (i === 0 && tpl && tpl.wu && tpl.wu < b - a) b = snapCut(an, a + tpl.wu);   // inlopen zoals gepland, zonder de versnellingen erna
-      if (b - a >= 300) easy.push({title: i === 0 ? 'Inlopen' : i === gaps.length - 1 ? 'Uitlopen' : 'Rustig stuk', t0: a, t1: b, first: i === 0});
+      if (movSec(an, a, b) >= 300) easy.push({title: i === 0 ? 'Inlopen' : i === gaps.length - 1 ? 'Uitlopen' : 'Rustig stuk', t0: a, t1: b, first: i === 0});
     });
   }
   const dAt = dAtFn(an);
   for (const p of easy) {
     const len = p.t1 - p.t0, skip = p.first && len >= 420 ? 300 : 60;
-    p.sec = len; p.m = dAt(p.t1) - dAt(p.t0); p.spk = p.m > 0 ? len/(p.m/1000) : 0; p.skip5 = skip === 300;
+    p.sec = movSec(an, p.t0, p.t1); p.m = dAt(p.t1) - dAt(p.t0); p.spk = p.m > 0 ? len/(p.m/1000) : 0; p.skip5 = skip === 300;
     p.hr = hrIn(an, p.t0 + skip, p.t1) ?? hrIn(an, p.t0, p.t1);
   }
   return (SEGC[key] = {blocks, easy, tpl});
