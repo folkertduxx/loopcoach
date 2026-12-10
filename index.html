@@ -594,7 +594,7 @@ function paceRange(z) {
 }
 function target(z) { if (usePace(z)) { const [a,b] = paceRange(z); return pace(a) + '-' + pace(b) + '/km Pace'; } return Z[z].hr[0] + '-' + Z[z].hr[1] + '% HR'; }
 /* stap met een vast tempo (spk = seconden per km), los van je zones */
-const fixedRange = x => { const m = MARG[S.margin] ? MARG[S.margin].h : 10; return [x.spk+m, x.spk-m]; };
+const fixedRange = x => { const g = MARG[S.margin], m = g ? (x.z === 'easy' || x.z === 'rec' ? g.e : g.h) : 10; return [x.spk+m, x.spk-m]; };
 const fixedTarget = x => { const [a,b] = fixedRange(x); return pace(a) + '-' + pace(b) + '/km Pace'; };
 function targetHuman(x) {
   if (x.open) return 'Kort en snel, op gevoel · geen piepjes';
@@ -641,7 +641,9 @@ function sTest() {
 const TEST5K = {date:'2026-12-08', sec:22*60};
 /* eenmalige trainingen op een vaste datum, gaan voor alles (ook status) */
 const ONEOFF = {
-  '2026-12-08': () => sTest5k()   // de test gaat vandaag door, ook als je status op moe staat
+  '2026-12-08': () => sTest5k(),   // de test gaat vandaag door, ook als je status op moe staat
+  // do 10 dec: je voelde je ziek, dus geen versnellingen, alleen 5 km rustig op 5:30
+  '2026-12-10': () => ({title:'Rustige 5 km', sub:'5:30 /km', type:'Rustig', why:'Je voelt je niet lekker, dus vandaag geen versnellingen. Alleen 5 km rustig op 5:30 per km voor een frisse neus.', blocks:[blk(null,1,[{km:5, sec:5*330, z:'easy', spk:330}])]})
 };
 const isTestWeek = mon => ymd(mon) === ymd(monday(parse(TEST5K.date)));
 function sTest5k() {
