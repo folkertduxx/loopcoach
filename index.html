@@ -99,6 +99,7 @@ header{padding:calc(env(safe-area-inset-top) + 18px) 0 6px}
 .mk.q{background:var(--vo2)}.mk.e{background:var(--easy)}.mk.l{background:var(--steady)}.mk.t{background:var(--thr)}
 .mk.done{background:var(--fris)}.mk.miss{background:var(--line)}.mk.skip{background:repeating-linear-gradient(90deg,var(--line) 0 3px,transparent 3px 5px)}
 .mk.none{background:transparent}
+.mk.fb{background:transparent;box-shadow:inset 0 0 0 1.5px var(--fris)}.mk.sm{height:4px;width:12px}
 /* cards */
 .card{background:var(--surf);border-radius:20px;padding:18px;margin-bottom:14px}
 .card.white{background:var(--bg);border:1px solid var(--line)}
@@ -350,6 +351,11 @@ nav button.on{color:var(--acc)}
       <p class="note">Laat op 0 staan voor je eigen account.</p>
       <label class="f">Loopdagen</label>
       <div class="days" id="fDays"></div>
+      <label class="f">Fietsdagen</label>
+      <div class="days" id="fBike"></div>
+      <label class="f" for="fBikeW">Rustig vermogen op de gymfiets (W)</label>
+      <input type="number" id="fBikeW" min="50" max="400" step="5" inputmode="numeric">
+      <p class="note">Rustige ritten van 50 minuten, elke week 5 minuten langer tot 90. Ze gaan niet naar je horloge, dus geen piepjes: start zelf Bike Indoor. Het vermogen past zich aan op je hartslag.</p>
       <label class="f" for="f5k">Recente 5 km-tijd (optioneel)</label>
       <input type="text" id="f5k" inputmode="numeric" placeholder="bijv. 25:30">
       <p class="note">Hiermee worden je tempozones nauwkeuriger. Leeg laten: de app schat ze uit je runs.</p>
@@ -440,10 +446,12 @@ let toastT;
 const toast = t => { const el = $('#toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(()=>el.classList.remove('on'), 3000); };
 
 /* ========== instellingen ========== */
-const DEF = {apiKey:'', athlete:'0', days:[2,4,0], startMin:90, target:'pace', margin:'normaal', auto:true, demo:true, planStart:null, lastSig:'', pr5k:'', moves:{}, skips:{}, fb:{}, qplan:{}, goal:null, v2:true};
+const DEF = {apiKey:'', athlete:'0', days:[2,4,0], startMin:90, target:'pace', margin:'normaal', auto:true, demo:true, planStart:null, lastSig:'', pr5k:'', moves:{}, skips:{}, fb:{}, qplan:{}, goal:null, v2:true, bikeDays:[1,4], bikeW:150, bplan:{}};
 let S = {...DEF};
 try { const raw = JSON.parse(localStorage.getItem('lc_settings') || '{}'); S = {...DEF, ...raw}; if (!raw.v3) { S.target = 'pace'; S.margin = S.margin || 'normaal'; S.v2 = S.v3 = true; } if (!raw.v4) { S.goal = {on:true, km:16, date:'2027-01-24'}; S.v4 = true; } } catch(e) {}
 if (!S.qplan) S.qplan = {};
+if (!S.v5) { const t0 = ymd(midnight()); S.bikeDays = [1,4]; S.bikeW = 150; S.bikeFrom = t0 < '2026-12-15' ? '2026-12-15' : t0; S.bplan = {}; S.v5 = true; }   // fietsplan vanaf 15 dec, de rit van 14 dec telt niet mee
+if (!S.bplan) S.bplan = {};
 if (!S.eplan) S.eplan = {};
 if (S.pr5k && !S.pr5kDate) S.pr5kDate = ymd(midnight());
 const save = () => { try { localStorage.setItem('lc_settings', JSON.stringify(S)); } catch(e) {} };
@@ -894,6 +902,14 @@ function rebuild() {
     for (const d of Object.keys(S.eplan)) if (d < cut) delete S.eplan[d];
     if (JSON.stringify([S.qplan, S.eplan]) === before) break;
   }
+  // fietsen: eerst het vermogen uit je ritten, dan de ritten van deze week tot en met vandaag onthouden
+  BCACHE = {}; BK = bikeFit(); BCACHE = {};
+  { const today = ymd(C.t), cut = ymd(addDays(C.t, -90));
+    const wk = bikeWeek(C.cur);
+    for (const b of wk) if (b.date <= today && (!S.bplan[b.date] || (b.date === today && !ridesOn(today).length))) S.bplan[b.date] = {w: b.w, min: b.min};
+    if (S.bplan[today] && !ridesOn(today).length && !wk.some(b => b.date === today)) delete S.bplan[today];   // vandaag geen fietsdag meer
+    for (const d of Object.keys(S.bplan)) if (d < cut) delete S.bplan[d];
+    BCACHE = {}; }
   save();
 }
 // rustige run, duurloop of doelrun: de stappen achter elkaar (zone, afstand of tijd, eventueel vast tempo)
@@ -992,8 +1008,9 @@ function toggleStatus(force) {
 function renderStrip() {
   $('#strip').innerHTML = Array.from({length:7}, (_, i) => {
     const d = addDays(C.cur, i), ds = ymd(d), s = sessionOn(ds), done = runsOn(ds).length;
-    const mk = s ? mkClass(s) : done ? 'done' : 'none';
-    return '<button class="day' + (ds === ymd(C.t) ? ' today' : '') + (ds === SEL ? ' sel' : '') + '" data-d="' + ds + '" aria-label="' + DNL[d.getDay()] + ' ' + d.getDate() + '"><span>' + DN[d.getDay()] + '</span><b>' + d.getDate() + '</b><i class="mk ' + mk + '"></i></button>';
+    const mk = s ? mkClass(s) : done ? 'done' : 'none', bs = bikeOn(ds), bst = bs ? bikeStatus(bs) : null;
+    const bmk = bs ? '<i class="mk ' + (bst === 'plan' ? 'fb' : bst) + (s || done ? ' sm' : '') + '"></i>' : '';
+    return '<button class="day' + (ds === ymd(C.t) ? ' today' : '') + (ds === SEL ? ' sel' : '') + '" data-d="' + ds + '" aria-label="' + DNL[d.getDay()] + ' ' + d.getDate() + '"><span>' + DN[d.getDay()] + '</span><b>' + d.getDate() + '</b>' + (bs && !s && !done ? bmk : '<i class="mk ' + mk + '"></i>' + bmk) + '</button>';
   }).join('');
 }
 
@@ -1023,9 +1040,10 @@ function renderDay() {
         profile(s) + '<div class="axis"><span>0</span><span>' + s.min + ' min</span></div>' +
         (ownOn(s.date) ? '<p class="note">Je hebt zelf al een training op deze dag gepland, die gaat voor.</p>' : '') +
         '<div class="btns"><button class="btn" data-open="' + s.orig + '">Bekijk workout</button><button class="btn sec" data-move="' + s.orig + '">Verplaats</button></div></div>';
-  } else {
-    h = '<div class="card"><div class="kicker">' + when + '</div><div class="big">Rustdag</div><p class="mute sm" style="margin:4px 0 0">Herstel hoort bij de training. Wandelen of fietsen mag, rustig aan.</p></div>';
   }
+  const bs = bikeOn(ds);
+  if (bs) h += bikeCard(bs, h ? '' : when);
+  if (!h) h = '<div class="card"><div class="kicker">' + when + '</div><div class="big">Rustdag</div><p class="mute sm" style="margin:4px 0 0">Herstel hoort bij de training. Wandelen of fietsen mag, rustig aan.</p></div>';
   $('#dayCard').innerHTML = h;
   // feedback-vraag voor laatste run zonder gevoel
   const lr = D.runs.find(r => (S.fb[r.id] ?? r.rpe) == null && r.date >= ymd(addDays(C.t,-4)) && r.date !== SEL);
@@ -1062,16 +1080,20 @@ function renderPlan() {
   for (const m of mons) {
     const wi = weekInfo(m), ms = ymd(m), ses = WEEKS[ms] || [], cur = ms === ymd(C.cur), past = m < C.cur;
     const wr = weekly(D.runs, Math.max(1, wkDiff(C.cur, m)+1))[0];
-    const dots = past ? Array.from({length: Math.max(S.days.length, wr.n)}, (_,j) => '<i class="mk ' + (j < wr.n ? 'done' : 'miss') + '"></i>').join('') : ses.map(s => '<i class="mk ' + mkClass(s) + '"></i>').join('');
+    const bw = bikeWeek(m), bdots = bw.map(b => { const st = bikeStatus(b); return '<i class="mk ' + (st === 'plan' ? 'fb' : st) + ' sm"></i>'; }).join('');
+    const dots = (past ? Array.from({length: Math.max(S.days.length, wr.n)}, (_,j) => '<i class="mk ' + (j < wr.n ? 'done' : 'miss') + '"></i>').join('') : ses.map(s => '<i class="mk ' + mkClass(s) + '"></i>').join('')) + bdots;
+    const bikeRows = bw.map(b => { const st = bikeStatus(b), r = ridesOn(b.date)[0]; return '<' + (r ? 'button data-act="' + esc(r.id) + '"' : 'div') + ' class="ses"><div class="r"><span class="t"><i class="dot" style="background:' + CAT.fiets.c + ';margin-right:6px"></i>' + esc(b.title) + ' · ' + b.w + ' W</span><span class="sm mute">' + b.min + ' min</span></div><div class="sm mute">' + fdate(b.date) + ' · gymfiets' + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : '') + '</div></' + (r ? 'button' : 'div') + '>'; }).join('');
     const right = past ? '<b>' + wr.km.toFixed(1) + ' km</b>gelopen' : '<b>' + ses.filter(s => !s.skipped).reduce((a,s)=>a+s.min,0) + ' min</b>' + (cur ? 'deze week' : 'gepland');
     let body = '';
-    if (past) body = wr.n ? D.runs.filter(r => { const d = parse(r.date); return d >= m && d < addDays(m,7); }).map(r => '<div class="run"><span>' + fdate(r.date) + ' · ' + esc(r.name) + '</span><b>' + r.km.toFixed(1) + ' km</b></div>').join('') : '<p class="empty sm">Geen runs.</p>';
-    else body = ses.map(s => { const st = status(s); return '<button class="ses' + (s.skipped ? ' skipped' : '') + '" data-open="' + s.orig + '"><div class="r"><span class="t">' + esc(s.title) + (s.sub ? ' · ' + esc(s.sub) : '') + '</span><span class="sm mute">' + s.min + ' min</span></div><div class="sm mute">' + fdate(s.date) + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : st === 'skip' ? ' · overgeslagen' : '') + (s.moved ? ' · verplaatst' : '') + '</div>' + profile(s,'mini') + '</button>'; }).join('');
+    if (past) body = (wr.n ? D.runs.filter(r => { const d = parse(r.date); return d >= m && d < addDays(m,7); }).map(r => '<div class="run"><span>' + fdate(r.date) + ' · ' + esc(r.name) + '</span><b>' + r.km.toFixed(1) + ' km</b></div>').join('') : '<p class="empty sm">Geen runs.</p>') +
+      (D.acts || []).filter(r => r.cat === 'fiets' && parse(r.date) >= m && parse(r.date) < addDays(m,7)).map(r => '<div class="run"><span>' + fdate(r.date) + ' · ' + esc(r.name) + '</span><b>' + Math.round(r.min) + ' min</b></div>').join('');
+    else body = ses.map(s => { const st = status(s); return '<button class="ses' + (s.skipped ? ' skipped' : '') + '" data-open="' + s.orig + '"><div class="r"><span class="t">' + esc(s.title) + (s.sub ? ' · ' + esc(s.sub) : '') + '</span><span class="sm mute">' + s.min + ' min</span></div><div class="sm mute">' + fdate(s.date) + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : st === 'skip' ? ' · overgeslagen' : '') + (s.moved ? ' · verplaatst' : '') + '</div>' + profile(s,'mini') + '</button>'; }).join('') + bikeRows;
     const lk = wi.goal && !past && wi.i < 7 ? ' · lange run ' + kmFmt(ladderKm(wi.i)) + ' km' : wi.goal && wi.i === 7 ? ' · doelrun' : '';
     h += '<div class="wk' + (cur ? ' cur open' : '') + '"><button aria-expanded="' + cur + '"><div><h3>' + (wi.pre ? 'Deze week · Aanloop' : 'Week ' + (wi.i+1) + ' · ' + wi.ph.n) + '</h3><div class="sm mute">' + m.getDate() + ' ' + MON[m.getMonth()] + ' – ' + addDays(m,6).getDate() + ' ' + MON[addDays(m,6).getMonth()] + lk + '</div><div class="dots">' + dots + '</div></div><div class="right">' + right + '</div></button><div class="body">' + body + '</div></div>';
   }
   $('#weeks').innerHTML = h;
-  $('#why').innerHTML = C.notes.concat(R.reasons).map(x => '<li>' + esc(x) + '</li>').join('');
+  const bNote = (S.bikeDays || []).length && BK.adj ? ['Je fietsvermogen staat op ' + BK.w + ' W: ' + Math.abs(BK.adj) + ' W ' + (BK.adj > 0 ? 'hoger' : 'lager') + ' dan je start, omdat je ritten vaker duidelijk ' + (BK.adj > 0 ? 'makkelijker' : 'zwaarder') + ' gingen dan normaal.'] : [];
+  $('#why').innerHTML = C.notes.concat(R.reasons, bNote).map(x => '<li>' + esc(x) + '</li>').join('');
   $('#syncNote').textContent = S.demo ? 'In demo-modus wordt niets verstuurd.' : S.lastSig === sig(pushable()) ? 'Je plan staat in intervals.icu en gaat bij de volgende sync naar je horloge.' : 'Er zijn wijzigingen die nog niet verstuurd zijn.';
 }
 
@@ -1177,6 +1199,8 @@ function renderAgenda() {
       if (st === 'plan') { hasPlan = true; items.push('<span class="ev plan" style="color:' + CAT.run.c + '">' + esc(planLabel(s)) + '</span>'); }
       else if (st === 'miss' || st === 'skip') { hasMiss = true; items.push('<span class="ev miss">' + esc(planLabel(s)) + '</span>'); }
     }
+    const bs = bikeOn(ds);
+    if (bs) { const st = bikeStatus(bs); if (st === 'plan') items.push('<span class="ev plan" style="color:' + CAT.fiets.c + '">Fiets ' + bs.min + "'</span>"); else if (st === 'miss') items.push('<span class="ev miss">Fiets ' + bs.min + "'</span>"); }
     const shown = items.slice(0, 3).join('') + (items.length > 3 ? '<span class="more">+' + (items.length - 3) + '</span>' : '');
     g += '<button class="cd' + (d.getMonth() !== mo ? ' out' : '') + (ds === today ? ' today' : '') + (ds === AGSEL ? ' sel' : '') + '" data-ag="' + ds + '" aria-label="' + DNL[d.getDay()] + ' ' + d.getDate() + ' ' + MONL[d.getMonth()] + '"><span class="n">' + d.getDate() + '</span>' + shown + '</button>';
   }
@@ -1214,9 +1238,9 @@ function planCard(s) {
 }
 function openAgDay(ds) {
   const d = parse(ds), acts = AGLIST.filter(a => a.date === ds).sort((a,b) => a.time < b.time ? -1 : 1), s = sessionOn(ds);
-  const showPlan = s && status(s) !== 'done';
-  let body = acts.map(actCard).join('') + (s ? planCard(s) : '');
-  if (!acts.length && !s) body = '<p class="mute">' + (ds > ymd(C.t) ? 'Niets gepland. Rustdag.' : 'Geen activiteiten op deze dag.') + '</p>';
+  const bs = bikeOn(ds), showPlan = (s && status(s) !== 'done') || (bs && bikeStatus(bs) !== 'done');
+  let body = acts.map(actCard).join('') + (s ? planCard(s) : '') + (bs && bikeStatus(bs) !== 'done' ? bikeCard(bs) : '');
+  if (!acts.length && !s && !bs) body = '<p class="mute">' + (ds > ymd(C.t) ? 'Niets gepland. Rustdag.' : 'Geen activiteiten op deze dag.') + '</p>';
   openSheet(sheetHead(DNL[d.getDay()].replace(/^./, c => c.toUpperCase()) + ' ' + d.getDate() + ' ' + MONL[d.getMonth()], acts.length ? acts.length + (acts.length === 1 ? ' activiteit' : ' activiteiten') : showPlan ? 'Gepland' : 'Agenda') + body);
 }
 /* ========== detail van een gedane activiteit ========== */
@@ -1329,6 +1353,7 @@ async function openActivity(id, back) {
   try { det = await getDetail(b); } catch(e) { $('#sheetBody').innerHTML = head + '<div class="banner err">' + esc(e.message) + '</div>'; return; }
   if (!document.body.classList.contains('open-sheet')) return;
   if (b.cat === 'run' && !anOf(b.id)) { anBox()[b.id] = summarize(b, det); saveAn(); }
+  if (b.cat === 'fiets' && !anOf(b.id)) { anBox()[b.id] = summarizeRide(b, det); saveAn(); }
   $('#sheetBody').innerHTML = head + detailHtml(b, det);
   wireDetail(det);
 }
@@ -1355,6 +1380,7 @@ function detailHtml(b, det) {
     : [[mmss(mov), 'tijd'], [avgHr ? Math.round(avgHr) : '–', 'gem. hartslag'], [a.calories || b.kcal ? Math.round(a.calories || b.kcal) : '–', 'kcal']];
   let h = '<div class="dhero">' + hero.map(([v,l]) => '<div><b>' + v + '</b><span>' + l + '</span></div>').join('') + '</div>';
   if (isRun) h += analysisHtml(b);
+  else if (isRide) h += rideHtml(b);
 
   // 2. statistieken, in vaste volgorde
   let t = '';
@@ -1534,18 +1560,20 @@ async function analyzeRecent() {
   if (anBusy || !D || !D.runs) return false;
   anBusy = true;
   const cut = ymd(addDays(midnight(), -56)), box = anBox(), live = isLive();
-  const todo = D.runs.filter(r => r.date >= cut && r.min >= 10 && !box[r.id]).slice(0, 30);
+  const todo = D.runs.filter(r => r.date >= cut && r.min >= 10 && !box[r.id]).slice(0, 30)
+    .concat((D.acts || []).filter(r => r.cat === 'fiets' && r.date >= cut && r.min >= 10 && !box[r.id] && S.bplan[r.date]).slice(0, 15));
   let changed = false;
   for (const r of todo) {   // één run tegelijk, met een pauze: intervals.icu staat maximaal 10 verzoeken per seconde toe
     try {
       let det;
       if (!live) det = demoDetail(r);
+      else if (r.cat === 'fiets') det = {a: {}, st: normStreams(await req('/activity/' + encodeURIComponent(r.id) + '/streams.json?types=time,heartrate'))};
       else {
         const id = encodeURIComponent(r.id);
         const [a, st] = await Promise.all([req('/activity/' + id + '?intervals=true'), req('/activity/' + id + '/streams.json?types=time,distance,heartrate')]);
         det = {a: a || {}, st: normStreams(st)};
       }
-      box[r.id] = summarize(r, det); changed = true;
+      box[r.id] = r.cat === 'fiets' ? summarizeRide(r, det) : summarize(r, det); changed = true;
     } catch(e) {}
     if (live) await new Promise(res => setTimeout(res, 400));
   }
@@ -2084,7 +2112,7 @@ function applyChange(msg) { rebuild(); renderAll(); closeSheet(); autoPush(msg);
 document.addEventListener('click', async e => {
   const t = e.target.closest('button'); if (!t) { if (e.target.id === 'scrim') closeSheet(); return; }
   if (t.classList.contains('xbtn')) return closeSheet();
-  if (t.dataset.res) return openAnalysis(t.dataset.res);
+  if (t.dataset.res) return t.dataset.res === 'R' ? openRide() : openAnalysis(t.dataset.res);
   if (t.dataset.resback) return RES && openActivity(RES.id, AGSEL);
   if (t.dataset.act) return openActivity(t.dataset.act, AGSEL);
   if (t.dataset.agback) return openAgDay(t.dataset.agback);
@@ -2136,6 +2164,182 @@ $('#syncBtn').addEventListener('click', async e => {
   b.disabled = false; b.textContent = 'Stuur naar Garmin';
 });
 
+/* ========== fietsen op de gymfiets: rustige ritten, alleen in de app (niet naar je horloge, dus geen piepjes) ==========
+   De gymfiets geeft geen vermogen door, dus de app gaat ervan uit dat je het geplande vermogen fietst.
+   Rit: 50 min, elke week 5 min langer tot 90 min, in de herstelweek 75%. Rustige fietszone 60-72% van je max.
+   Vermogen groeit mee: 2 van de laatste 3 ritten duidelijk makkelijker = +10 W, duidelijk zwaarder = -10 W.
+   Hooguit eens per 14 dagen, en hooguit 50 W van je ingestelde vermogen af. */
+const BIKEZ = [60, 72], BSLOPE = 0.4;   // ongeveer 0,4 slag extra per watt
+let BK = {w: 150, base: 150, adj: 0, log: {}}, BCACHE = {};
+const ridesOn = ds => (D && D.acts ? D.acts : []).filter(a => a.cat === 'fiets' && a.date === ds).sort((a,b) => b.min - a.min);
+const bikeZoneBpm = () => maxHr() ? Math.round(BIKEZ[0]*maxHr()/100) + '–' + Math.round(BIKEZ[1]*maxHr()/100) : null;
+function bikeWeek(mon) {
+  const key = ymd(mon); if (BCACHE[key]) return BCACHE[key];
+  const days = S.bikeDays || [], from = S.bikeFrom || '9999', today = ymd(midnight());
+  const n = Math.max(0, wkDiff(mon, monday(parse(from)))), info = weekInfo(mon);
+  let min = Math.min(90, 50 + 5*n);
+  if (info.ph && info.ph.n === 'Herstel') min = Math.max(30, Math.round(min*.75/5)*5);
+  const out = days.map(d => addDays(mon, (d + 6) % 7)).sort((a,b) => a - b).map(ymd).filter(ds => ds >= from).map(ds => {
+    const p = S.bplan[ds], keep = p && (ds < today || (ds === today && ridesOn(ds).length));
+    return {date: ds, type: 'Fiets', title: 'Rustig fietsen', min: keep ? p.min : min, w: keep ? p.w : BK.w};
+  });
+  return (BCACHE[key] = out);
+}
+const bikeOn = ds => bikeWeek(monday(parse(ds))).find(x => x.date === ds) || null;
+const bikeStatus = b => ridesOn(b.date).length ? 'done' : b.date < ymd(midnight()) ? 'miss' : 'plan';
+// tijd en hartslag elke 3 s (binnen is er geen afstand)
+function summarizeRide(b, det) {
+  const a = det.a || {}, st = det.st || {}, T = st.time, H = st.heartrate;
+  const out = {date: b.date, ride: true, maxHr: num(a.athlete_max_hr) ? a.athlete_max_hr : null, t: null, h: null};
+  if (T && H && T.length > 20) {
+    const t = [], h = []; let next = -Infinity;
+    for (let i = 0; i < T.length; i++) if (T[i] >= next || i === T.length - 1) { t.push(T[i]); h.push(H[i] > 0 ? H[i] : 0); next = T[i] + 3; }
+    out.t = t; out.h = h;
+  }
+  return out;
+}
+// gemiddelde hartslag tussen twee tijden; stukken waar je horloge op pauze stond tellen niet mee
+function rideHr(an, t0, t1) {
+  const v = []; for (let i = 1; i < an.t.length; i++) { const t = an.t[i]; if (t < t0) continue; if (t > t1) break; if (t - an.t[i-1] <= 10 && an.h[i] > 40) v.push(an.h[i]); }
+  return v.length >= 5 ? Math.round(mean(v)) : null;
+}
+// wat is normaal voor jou bij dit vermogen: geplande ritten in de 8 weken ervoor, vanaf minuut 10, omgerekend naar dit vermogen
+function rideBase(date, w) {
+  const cut = ymd(addDays(parse(date), -56)), pts = [];
+  for (const r of (D.acts || [])) {
+    const p = S.bplan[r.date];
+    if (r.cat !== 'fiets' || r.date >= date || r.date < cut || !p || Math.abs(p.w - w) > 30 || ridesOn(r.date)[0] !== r) continue;
+    const an = anOf(r.id); if (!an || !an.t || !an.h) continue;
+    const hr = rideHr(an, an.t[0] + 600, an.t[an.t.length-1]); if (hr) pts.push(hr + BSLOPE*(w - p.w));
+  }
+  return pts.length >= 2 ? {exp: Math.round(mean(pts)), n: pts.length} : null;
+}
+function evalRide(r) {
+  const an = anOf(r.id); if (!an || !an.ride || !an.t || !an.h) return null;
+  const plan = S.bplan[r.date] && ridesOn(r.date)[0] === r ? S.bplan[r.date] : null, mhr = maxHr(), T = an.t, start = T[0], end = T[T.length-1];
+  let dur = 0; for (let i = 1; i < T.length; i++) if (T[i] - T[i-1] <= 10) dur += T[i] - T[i-1];
+  const skip = dur >= 600 ? 300 : 60;
+  let W = 0, c = 0, inn = 0, hi = 0, lo = 0; const hs = [];
+  for (let i = 1; i < T.length; i++) {
+    const dt = T[i] - T[i-1]; if (T[i] < start + skip || dt > 10 || !(an.h[i] > 40)) continue;
+    hs.push(an.h[i]); if (!mhr) continue;
+    const p = an.h[i]/mhr*100, dev = p < BIKEZ[0] ? BIKEZ[0] - p : p > BIKEZ[1] ? p - BIKEZ[1] : 0;
+    W += dt; c += dt*Math.max(0, 1 - dev/5); if (!dev) inn += dt; else if (p > BIKEZ[1]) hi += dt; else lo += dt;
+  }
+  const avg = hs.length ? Math.round(mean(hs)) : null;
+  const he = W > 60 ? {score: Math.round(100*c/W), avg, pct: avg/mhr*100, inPct: Math.round(100*inn/W), highPct: Math.round(100*hi/W), lowPct: Math.round(100*lo/W)} : null;
+  let comp = null;
+  if (plan) { const q = dur/(plan.min*60); comp = {done: dur, plan: plan.min*60, factor: q >= .8 && q <= 1.2 ? 1 : clamp(1 - (Math.abs(q - 1) - .2)*1.5, .3, 1)}; }
+  const exec = plan && he ? Math.round(he.score*comp.factor) : null;
+  const steady = rideHr(an, start + 600, end), base = plan && steady ? rideBase(r.date, plan.w) : null;
+  const eff = base ? {diff: steady - base.exp, exp: base.exp, hr: steady, n: base.n} : null;
+  let drift = null;
+  if (dur >= 1200) { const s = start + 300, mid = s + (end - s)/2, h1 = rideHr(an, s, mid), h2 = rideHr(an, mid, end); if (h1 && h2) drift = {pct: Math.round((1 - h1/h2)*1000)/10, h1, h2}; }
+  // per 10 minuten fietstijd (pauzes tellen niet mee)
+  const tens = []; let mt = 0, cur = null;
+  for (let i = 1; i < T.length; i++) {
+    const dt = T[i] - T[i-1]; if (dt > 10) continue; mt += dt;
+    const k = Math.floor((mt - 1e-6)/600);
+    if (!cur || cur.k !== k) { if (cur) tens.push(cur); cur = {k, m: k*10, v: []}; }
+    cur.m2 = Math.round(mt/60); if (an.h[i] > 40) cur.v.push(an.h[i]);
+  }
+  if (cur) tens.push(cur);
+  for (const x of tens) x.hr = x.v.length >= 5 ? Math.round(mean(x.v)) : null;
+  if (tens.length > 1 && tens[tens.length-1].m2 - tens[tens.length-1].m < 1) tens.pop();
+  return {plan, mhr, he, avg, exec, comp, eff, drift, tens, dur};
+}
+function rideSignal(ev) {
+  const e = ev.eff, he = ev.he, w = ev.plan.w;
+  if (e && e.diff <= -5 && !(he && he.highPct >= 50)) return {sig: 1, why: 'hartslag ' + Math.abs(e.diff) + ' slagen lager dan normaal bij ' + w + ' W'};
+  if (e && e.diff >= 5) return {sig: -1, why: 'hartslag ' + e.diff + ' slagen hoger dan normaal bij ' + w + ' W'};
+  if (he && he.highPct >= 50) return {sig: -1, why: 'hartslag het grootste deel van de rit boven je rustige fietszone'};
+  if (!e && he && he.lowPct >= 50) return {sig: 1, why: 'hartslag het grootste deel van de rit onder je rustige fietszone'};
+  return {sig: 0, why: e ? 'hartslag normaal voor ' + w + ' W' : he ? 'hartslag in je rustige fietszone' : 'geen hartslag gemeten'};
+}
+function bikeFit() {
+  const base = S.bikeW || 150, log = {}; let adj = 0, last = null, win = [];
+  const rides = (D.acts || []).filter(a => a.cat === 'fiets' && S.bplan[a.date] && ridesOn(a.date)[0] === a).sort((a,b) => a.date < b.date ? -1 : 1);
+  for (const r of rides) {
+    const ev = evalRide(r); if (!ev || (!ev.he && !ev.eff)) continue;
+    const s = rideSignal(ev), x = {sig: s.sig, why: s.why, step: 0}; log[r.date] = x;
+    if (S.bikeWDate && r.date < S.bikeWDate) { x.old = true; continue; }   // van voor je het vermogen zelf aanpaste
+    win.push(s.sig);
+    const l3 = win.slice(-3), dir = l3.filter(v => v > 0).length >= 2 ? 1 : l3.filter(v => v < 0).length >= 2 ? -1 : 0;
+    if (!dir) continue;
+    if (last && parse(r.date) - parse(last) < 14*DAY - 1) { x.wait = true; continue; }
+    const na = clamp(adj + dir*10, -50, 50); if (na === adj) { x.cap = true; continue; }
+    x.step = na - adj; adj = na; last = r.date; win = [];
+  }
+  return {w: base + adj, base, adj, log};
+}
+function bikeWhy() {
+  const z = bikeZoneBpm();
+  let t = 'Rustig en constant trappen, met je hartslag rond ' + (z ? z + ' slagen' : BIKEZ[0] + '–' + BIKEZ[1] + '% van je max') + '. Deze rit staat niet op je horloge, dus er komen geen piepjes: start zelf Bike Indoor.';
+  if (BK.adj) t += ' Je vermogen staat ' + Math.abs(BK.adj) + ' W ' + (BK.adj > 0 ? 'hoger' : 'lager') + ' dan je startwaarde van ' + BK.base + ' W, omdat je ritten vaker duidelijk ' + (BK.adj > 0 ? 'makkelijker' : 'zwaarder') + ' gingen dan normaal.';
+  return t;
+}
+function bikeCard(bs, when) {
+  const st = bikeStatus(bs), r = ridesOn(bs.date)[0], z = bikeZoneBpm();
+  const pill = st === 'done' ? '<span class="pill g">Gedaan</span>' : st === 'miss' ? '<span class="pill r">Gemist</span>' : '<span class="pill" style="color:' + CAT.fiets.c + '">Fietsen</span>';
+  return '<div class="card"><div class="kicker">' + (when ? when + ' ' : '') + pill + '<span>gymfiets</span></div>' +
+    '<div class="big">' + esc(bs.title) + ' <span class="mute" style="font-weight:600">' + bs.w + ' W</span></div>' +
+    '<div class="meta"><span><b>' + bs.min + ' min</b>duur</span><span><b>' + bs.w + ' W</b>vermogen</span><span><b>' + (z || BIKEZ[0] + '–' + BIKEZ[1] + '%') + '</b>hartslag</span></div>' +
+    (r ? '<p class="note">Gefietst: ' + mmss(r.min*60) + (r.hr ? ', gemiddeld ' + Math.round(r.hr) + ' bpm' : '') + '.</p><div class="btns" style="grid-template-columns:1fr"><button class="btn sec" data-act="' + esc(r.id) + '">Bekijk analyse</button></div>'
+       : st === 'miss' ? '' : '<p class="note">' + esc(bikeWhy()) + '</p>') + '</div>';
+}
+/* analyse van een rit, in het detailscherm */
+function rideConclusion(ev) {
+  const p = [];
+  if (!ev.plan) {
+    p.push('Geen geplande rit, dus geen uitvoeringsscore.');
+    if (ev.he) p.push('Je zat ' + ev.he.inPct + '% van de tijd in je rustige fietszone.');
+  } else {
+    if (ev.comp && ev.comp.factor < 1) p.push('Je fietste ' + mmss(ev.comp.done) + ' van de geplande ' + mmss(ev.comp.plan) + '.');
+    if (ev.he) p.push(ev.he.highPct >= 50 ? 'Je hartslag zat vaak boven je rustige fietszone: het vermogen was zwaar voor je, of je was moe.' : ev.he.lowPct >= 50 ? 'Je hartslag zat vaak onder je rustige fietszone: dit vermogen is makkelijk voor je.' : 'Je hartslag zat netjes in je rustige fietszone.');
+    if (ev.eff) p.push(ev.eff.diff >= 5 ? 'Bij ' + ev.plan.w + ' W zat je ' + ev.eff.diff + ' slagen hoger dan normaal.' : ev.eff.diff <= -5 ? 'Bij ' + ev.plan.w + ' W zat je ' + Math.abs(ev.eff.diff) + ' slagen lager dan normaal: je wordt fitter.' : 'Je hartslag was normaal voor ' + ev.plan.w + ' W.');
+    else p.push('Na twee ritten ziet de app ook of je hartslag normaal was voor dit vermogen.');
+  }
+  if (ev.drift && ev.drift.pct >= 5) p.push('Je hartslag liep in de tweede helft ' + String(ev.drift.pct).replace('.', ',') + '% op.');
+  return p.join(' ');
+}
+function rideHtml(b) {
+  const ev = evalRide(b); RES = ev ? {id: b.id, b, ride: ev} : null;
+  if (!ev || !ev.avg) return '';
+  const e = ev.eff, hB = ev.he ? sband(ev.he.score) : null;
+  let h = '<div class="dsec"><h3>Analyse <small>' + (ev.plan ? 'tegenover je plan' : 'geen plan voor deze rit') + '</small></h3><div class="atiles">';
+  if (ev.plan) {
+    if (ev.exec != null) h += tile('Uitvoering', ev.exec, sband(ev.exec).n, sband(ev.exec).c, sband(ev.exec).t, 'R');
+    h += tile('Vermogen', ev.plan.w + ' W', ev.plan.min + ' min gepland', CAT.fiets.c, 'var(--surf)', 'R');
+    h += tile('Hartslag', ev.he ? ev.he.score : ev.avg, ev.he ? (ev.he.highPct >= 50 ? 'te hoog' : ev.he.lowPct >= 50 ? 'te laag' : 'in je zone') : 'bpm gemiddeld', hB ? hB.c : 'var(--mute)', hB ? hB.t : 'var(--surf)', 'R');
+    h += tile('Bij dit vermogen', e ? (e.diff > 0 ? '+' : '') + e.diff : '–', e ? (Math.abs(e.diff) < 5 ? 'slagen, normaal' : e.diff > 0 ? 'slagen boven normaal' : 'slagen onder normaal') : 'nog te weinig ritten', effColor(e && e.diff), 'var(--surf)', 'R');
+  } else {
+    h += tile('Hartslag', ev.avg, ev.mhr ? Math.round(ev.avg/ev.mhr*100) + '% van je max' : 'bpm gemiddeld', 'var(--ink)', 'var(--surf)', 'R');
+    h += tile('Drift', ev.drift ? String(ev.drift.pct).replace('.', ',') + '%' : '–', ev.drift ? (ev.drift.pct < 5 ? 'stabiel' : ev.drift.pct < 10 ? 'liep op' : 'liep flink op') : 'rit te kort', ev.drift ? (ev.drift.pct < 5 ? 'var(--fris)' : 'var(--letop)') : 'var(--mute)', 'var(--surf)', 'R');
+  }
+  return h + '</div><p class="sm" style="margin:10px 0 4px">' + esc(rideConclusion(ev)) + '</p></div>';
+}
+function openRide() {
+  if (!RES || !RES.ride) return;
+  const ev = RES.ride, b = RES.b, lg = BK.log[b.date];
+  const big = (s, c) => '<div class="num" style="font-size:40px;line-height:1;margin-top:10px;color:' + c + '">' + s + '<span class="mute" style="font-size:18px;font-weight:600"> /100</span></div>';
+  const part = (n, pts, txt) => '<div class="rsp' + (pts == null ? ' off' : '') + '"><div class="r"><b>' + n + '</b><span>' + (pts == null ? '–' : typeof pts === 'number' ? Math.round(pts) + '/100' : pts) + '</span></div>' +
+    (typeof pts === 'number' ? '<div class="bar"><i style="width:' + Math.round(pts) + '%;background:' + sband(pts).c + '"></i></div>' : '') + '<div class="xs mute" style="margin-top:6px">' + txt + '</div></div>';
+  const z = ev.mhr ? ' (' + Math.round(BIKEZ[0]*ev.mhr/100) + '–' + Math.round(BIKEZ[1]*ev.mhr/100) + ' bpm)' : '';
+  let h = (ev.exec != null ? sheetHead('Uitvoering: ' + sband(ev.exec).n, 'Rit · ' + fdate(b.date)) + big(ev.exec, sband(ev.exec).c) + scale3(ev.exec) : sheetHead('Analyse', 'Rit · ' + fdate(b.date))) +
+    '<p class="sm" style="margin:10px 0 6px">' + esc(rideConclusion(ev)) + '</p>';
+  if (ev.plan) h += part('Vermogen', ev.plan.w + ' W', 'Gepland: ' + ev.plan.min + ' min op ' + ev.plan.w + ' W. De gymfiets geeft je vermogen niet door, dus de app gaat ervan uit dat je dit hebt gefietst.');
+  h += part('Hartslag', ev.plan && ev.he ? ev.he.score : ev.he ? ev.he.avg + ' bpm' : null, ev.he ? 'Gemiddeld ' + ev.he.avg + ' bpm na de eerste 5 minuten, ' + Math.round(ev.he.pct) + '% van je max. Je rustige fietszone is ' + BIKEZ[0] + '–' + BIKEZ[1] + '%' + z + ', iets lager dan bij hardlopen omdat je hartslag bij fietsen lager ligt. ' + ev.he.inPct + '% in de zone, ' + ev.he.highPct + '% erboven, ' + ev.he.lowPct + '% eronder.' : ev.mhr ? 'Geen hartslag gemeten.' : 'Geen max hartslag bekend.');
+  if (ev.comp) h += part('Afgemaakt', Math.round(ev.comp.factor*100), mmss(ev.comp.done) + ' van de geplande ' + mmss(ev.comp.plan) + '. Tot 20% korter of langer telt als helemaal afgemaakt.');
+  if (ev.plan) h += part('Hartslag bij dit vermogen', ev.eff ? (ev.eff.diff > 0 ? '+' : '') + ev.eff.diff + ' slagen' : null, ev.eff ? 'Bij ' + ev.plan.w + ' W zit je normaal rond ' + ev.eff.exp + ' slagen (vanaf minuut 10, uit ' + ev.eff.n + ' eerdere ritten, omgerekend naar ' + ev.plan.w + ' W). Nu ' + ev.eff.hr + '. 5 slagen of meer verschil telt als duidelijk.' : 'Na twee ritten rond dit vermogen kan de app vergelijken wat normaal is voor jou.');
+  if (ev.drift) h += part('Drift', String(ev.drift.pct).replace('.', ',') + '%', 'Je hartslag ging van gemiddeld ' + ev.drift.h1 + ' in de eerste helft naar ' + ev.drift.h2 + ' in de tweede helft' + (ev.plan ? ', bij hetzelfde vermogen' : '') + '. Onder de 5% is goed, 5 tot 10% wijst op vermoeidheid of beperkt uithoudingsvermogen.');
+  if (ev.tens.length > 1) h += '<div class="rsp"><div class="r"><b>Per 10 minuten</b></div><table class="tb"><tr><th>Minuten</th><th>HS</th><th>Zone</th></tr>' + ev.tens.map(x => { const p = x.hr && ev.mhr ? x.hr/ev.mhr*100 : null; return '<tr><td>' + x.m + '–' + x.m2 + '</td><td><b>' + (x.hr ?? '–') + '</b></td><td class="' + (p == null ? '' : p > BIKEZ[1] ? 'slow' : p < BIKEZ[0] ? 'fast' : 'ok') + '">' + (p == null ? '–' : p > BIKEZ[1] ? 'te hoog' : p < BIKEZ[0] ? 'te laag' : 'in zone') + '</td></tr>'; }).join('') + '</table></div>';
+  if (ev.plan && lg) h += '<p class="sm" style="margin:12px 0 4px">' + esc((lg.sig > 0 ? 'Een plus voor je vermogen: ' : lg.sig < 0 ? 'Een min voor je vermogen: ' : 'Telt neutraal mee voor je vermogen: ') + lg.why + '.' +
+    (lg.old ? ' Deze rit was van voor je je vermogen zelf aanpaste, dus hij telt niet meer mee.' : lg.step ? ' Dit was de tweede van je laatste drie ritten met hetzelfde patroon, dus je vermogen ging ' + Math.abs(lg.step) + ' W ' + (lg.step > 0 ? 'omhoog' : 'omlaag') + '.' : lg.wait ? ' Je vermogen is minder dan twee weken geleden al aangepast, dus het blijft nog even gelijk.' : lg.cap ? ' Je vermogen staat al 50 W van je startwaarde af, verder gaat de app niet.' : ' Je vermogen verandert pas bij 2 van de laatste 3 ritten met hetzelfde patroon.')) + '</p>';
+  h += '<p class="note">' + (ev.plan ? 'Uitvoering is je tijd in de rustige fietszone (na de eerste 5 minuten), keer hoeveel je afmaakte. Zoals bij Garmin: 67 en hoger is goed, 34 tot 66 gemiddeld, lager is laag. ' : '') + (ev.mhr ? 'Max hartslag ' + ev.mhr + ' bpm, uit intervals.icu.' : '') + '</p>';
+  $('#sheetBody').innerHTML = '<button class="backbtn" data-resback="1">‹ ' + esc(b.name) + '</button>' + h;
+  const sh = $('#sheet'); if (sh) sh.scrollTop = 0;
+}
+
 /* ========== instellingen ========== */
 const ORDER = [1,2,3,4,5,6,0];
 function fillForm() {
@@ -2143,6 +2347,8 @@ function fillForm() {
   $('#fTarget').value = S.target; $('#fMargin').value = S.margin; $('#fAuto').checked = S.auto; $('#fDemo').checked = S.demo;
   $('#fGoal').checked = !!(S.goal && S.goal.on); $('#fGoalKm').value = S.goal ? S.goal.km : 16; $('#fGoalDate').value = S.goal ? S.goal.date : '';
   $('#fDays').innerHTML = ORDER.map(d => '<label><input type="checkbox" value="' + d + '"' + (S.days.includes(d) ? ' checked' : '') + '><span>' + DN[d] + '</span></label>').join('');
+  $('#fBike').innerHTML = ORDER.map(d => '<label><input type="checkbox" value="' + d + '"' + ((S.bikeDays || []).includes(d) ? ' checked' : '') + '><span>' + DN[d] + '</span></label>').join('');
+  $('#fBikeW').value = S.bikeW || 150;
 }
 function readForm() {
   const key = $('#fKey').value.trim(), days = [...document.querySelectorAll('#fDays input:checked')].map(i => +i.value);
@@ -2151,6 +2357,10 @@ function readForm() {
   const pr = $('#f5k').value.trim(); if (pr !== S.pr5k) S.pr5kDate = ymd(midnight()); S.pr5k = pr;
   S.startMin = clamp(+$('#fMin').value || 90, 45, 400); S.target = $('#fTarget').value; S.margin = $('#fMargin').value;
   S.auto = $('#fAuto').checked; S.demo = $('#fDemo').checked; S.days = days.length ? days : [2,4,0];
+  const bw = clamp(Math.round((+$('#fBikeW').value || 150)/5)*5, 50, 400);
+  if (bw !== S.bikeW) { S.bikeW = bw; S.bikeWDate = ymd(midnight()); }
+  S.bikeDays = [...document.querySelectorAll('#fBike input:checked')].map(i => +i.value);
+  if (S.bikeDays.length && (!S.bikeFrom || S.bikeFrom === '9999')) S.bikeFrom = ymd(midnight());
   S.goal = {on: $('#fGoal').checked, km: clamp(half(parseFloat(String($('#fGoalKm').value).replace(',', '.')) || 16), 5, 42), date: $('#fGoalDate').value || (S.goal && S.goal.date) || ''};
 }
 $('#setForm').addEventListener('submit', e => { e.preventDefault(); readForm(); S.lastSig = ''; save(); fillForm(); toast('Opgeslagen'); boot(); });
