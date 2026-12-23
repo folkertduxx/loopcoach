@@ -543,7 +543,7 @@ function baseVdot(runs) {
   let best = null;
   const cand = (v, src, from, kind) => { if (!best || v > best.v) best = {v, src, from, kind}; };
   for (const r of runs) {
-    if (r.date < cut) continue;
+    if (r.date < cut || isFree(r.date)) continue;
     if (r.km >= 3 && r.min >= 12) cand(vdotOf(r.km*1000, r.min), 'je snelste recente run (' + kmFmt(r.km) + ' km op ' + fdate(r.date) + ')', r.date, 'run');
     const sg = segsOf(r);
     if (sg) for (const b of sg.blocks) if (b.m >= 3000 && b.sec >= 720) cand(vdotOf(b.m, b.sec/60), 'je ' + kmFmt(Math.round(b.m/100)/10) + ' km-blok van ' + mmss(b.sec) + ' op ' + fdate(r.date), r.date, 'block');
@@ -562,7 +562,7 @@ function fitnessVdot(runs) {
   let easyAdj = 0, eLast = null, ew = [];
   const ecut = ymd(addDays(midnight(), -42));
   for (const r of runs.slice().sort((x, y) => x.date < y.date ? -1 : 1)) {
-    if (r.date < ecut || r.date > today || S.qplan[r.date]) continue;
+    if (r.date < ecut || r.date > today || S.qplan[r.date] || isFree(r.date)) continue;
     const ev = evalRun(r, b.vd); if (!ev || !ev.steps.length || !ev.steps.every(s => s.z === 'easy')) continue;
     const e = ev.eff, sig = e ? (e.diff >= 5 ? -1 : e.diff <= -5 ? 1 : 0) : 0, x = {sig, step: 0};
     elog[r.date] = x; ew.push(sig);
@@ -663,6 +663,16 @@ const ONEOFF = {
   // do 10 dec: je voelde je ziek, dus geen versnellingen, alleen 5 km rustig op 5:30
   '2026-12-10': () => ({title:'Rustige 5 km', sub:'5:30 /km', type:'Rustig', why:'Je voelt je niet lekker, dus vandaag geen versnellingen. Alleen 5 km rustig op 5:30 per km voor een frisse neus.', blocks:[blk(null,1,[{km:5, sec:5*330, z:'easy', spk:330}])]})
 };
+/* vakantie: geen looptrainingen en geen fietsritten, niets telt als gemist */
+const VACATION = [{from:'2026-12-24', to:'2027-01-01'}];
+const vacOf = ds => VACATION.find(v => ds >= v.from && ds <= v.to) || null;
+const inVac = ds => !!vacOf(ds);
+const vacTxt = v => fdate(v.from) + ' t/m ' + fdate(v.to);
+const vacIn = mon => VACATION.find(v => v.from <= ymd(addDays(mon, 6)) && v.to >= ymd(mon)) || null;
+const plannedDays = mon => S.days.filter(d => !inVac(ymd(addDays(mon, (d+6)%7)))).length;   // loopdagen van een week zonder vakantie
+/* vrije runs: geen plan en geen doel, alleen hartslag bekijken, tellen niet mee voor je tempozones */
+const FREERUNS = {'2026-12-23': {title:'Vrij lopen met werk', sub:'2 losse runs', why:'Geen doeltempo en geen schema, loop gewoon lekker mee. Start op je horloge voor elke run een gewone Run. Daarna zie je per run je hartslag.'}};
+const isFree = ds => !!FREERUNS[ds];
 const isTestWeek = mon => ymd(mon) === ymd(monday(parse(TEST5K.date)));
 function sTest5k() {
   const spk = TEST5K.sec/5, m = MARG[S.margin] ? MARG[S.margin].h : 10;
@@ -826,6 +836,7 @@ function context(D, R) {
     notes.push('Intervallen: twee keer drempel en één keer VO2max per drie weken, met elke opbouwweek iets meer herhalingen.');
     notes.push('Na elke training zie je je uitvoering, tempo en hartslag. Je tempozones veranderen pas als 2 van je laatste 3 intervaltrainingen hetzelfde patroon laten zien, hooguit eens per twee weken.');
   } else notes.push('Elke vierde week is een herstelweek, de achtste week sluit af met een 5 km-test.');
+  for (const v of VACATION) if (v.to >= ymd(t)) notes.push('Vakantie van ' + vacTxt(v) + ': geen trainingen. Deze dagen tellen als je lichtere week, daarna gaat het plan gewoon door.');
   return {t, cur, base, f, notes};
 }
 
@@ -861,9 +872,15 @@ function genWeek(mon, C, R) {
     else if (near && R.key === 'moe') { s = sEasy(last ? 25 : M, false); s.why = 'Je bent moe: de intervallen zijn vervangen door een rustige run.'; }
     else s = qualityFor(info, k, R, M, mon);
     if (ONEOFF[ds]) s = ONEOFF[ds]();
+    if (isFree(ds)) s = {...FREERUNS[ds], type:'Vrij', blocks:[]};
     return Object.assign(s, {date: ds, orig: ds, role, info});
   });
-  for (const s of out) { if (S.skips[s.orig]) s.skipped = true; if (S.moves[s.orig]) { s.date = S.moves[s.orig]; s.moved = true; } }
+  out = out.filter(s => !inVac(s.orig));
+  for (const s of out) {
+    if (s.type === 'Vrij') continue;
+    if (S.skips[s.orig]) s.skipped = true;
+    if (S.moves[s.orig] && !inVac(S.moves[s.orig])) { s.date = S.moves[s.orig]; s.moved = true; }
+  }
   out.sort((a,b) => a.date < b.date ? -1 : 1);
   const sq = out.find(s => s.skipped && s.role === 'quality');
   if (sq) {
@@ -898,8 +915,8 @@ function rebuild() {
       if (s.type === 'Intervallen' || s.type === 'Test') { S.qplan[s.date] = mainOf(s); delete S.eplan[s.date]; }
       else { if (S.qplan[s.date]) delete S.qplan[s.date]; if (['Rustig','Lang','Doel'].includes(s.type)) S.eplan[s.date] = easyTpl(s); }
     }
-    for (const d of Object.keys(S.qplan)) if (d < cut) delete S.qplan[d];
-    for (const d of Object.keys(S.eplan)) if (d < cut) delete S.eplan[d];
+    for (const d of Object.keys(S.qplan)) if (d < cut || isFree(d) || inVac(d)) delete S.qplan[d];
+    for (const d of Object.keys(S.eplan)) if (d < cut || isFree(d) || inVac(d)) delete S.eplan[d];
     if (JSON.stringify([S.qplan, S.eplan]) === before) break;
   }
   // fietsen: eerst het vermogen uit je ritten, dan de ritten van deze week tot en met vandaag onthouden
@@ -946,7 +963,7 @@ const mkClass = s => { if (!s) return 'none'; const st = status(s); if (st !== '
 /* ========== sync ========== */
 function pushable() {
   const t = ymd(C.t), end = ymd(addDays(C.t, 13)), ranToday = runsOn(t).length > 0;
-  return allSessions().filter(s => !s.skipped && s.date >= t && s.date <= end && !(s.date === t && ranToday) && !ownOn(s.date));
+  return allSessions().filter(s => s.type !== 'Vrij' && !s.skipped && s.date >= t && s.date <= end && !(s.date === t && ranToday) && !ownOn(s.date));
 }
 const sig = L => JSON.stringify(L.map(s => [s.date, s.title, toText(s)]));
 async function push() {
@@ -954,7 +971,7 @@ async function push() {
   const evs = L.map(s => ({category:'WORKOUT', type:'Run', start_date_local: s.date + 'T00:00:00', name: PFX + s.title + (s.sub ? ' ' + s.sub : ''), description: toText(s), external_id: 'loopcoach-' + s.date}));
   if (evs.length) await api('/events/bulk?upsert=true', {method:'POST', body: evs});
   const keep = new Set(L.map(s => s.date)), t = ymd(C.t);
-  const stale = D.events.filter(e => e.name.startsWith(PFX) && !keep.has(e.date) && e.date > t);
+  const stale = D.events.filter(e => e.name.startsWith(PFX) && !keep.has(e.date) && (e.date > t || (e.date === t && isFree(t))));
   for (const e of stale) await api('/events/' + e.id, {method:'DELETE'});
   D.events = D.events.filter(e => !stale.includes(e));
   S.lastSig = sig(L); save();
@@ -1023,11 +1040,17 @@ function fbButtons(r) {
   return '<div class="fb">' + RPEL.map((l,i) => '<button data-fb="' + esc(r.id) + '" data-i="' + i + '"' + (i === cur ? ' class="on"' : '') + '><i style="background:' + RPEC[i] + '"></i>' + l + '</button>').join('') + '</div>';
 }
 
+const freeCard = (s, when) => '<div class="card"><div class="kicker">' + (when ? when + ' ' : '') + (status(s) === 'miss' ? '<span class="pill r">Gemist</span>' : '<span class="pill">Vrij</span>') + '</div><div class="big">' + esc(s.title) + ' <span class="mute" style="font-weight:600">' + esc(s.sub) + '</span></div><p class="note">' + esc(s.why) + '</p></div>';
 function renderDay() {
   const ds = SEL, s = sessionOn(ds), rs = runsOn(ds), today = ymd(C.t), d = parse(ds);
   const when = ds === today ? 'Vandaag' : ds === ymd(addDays(C.t,1)) ? 'Morgen' : DNL[d.getDay()].replace(/^./, c => c.toUpperCase());
   let h = '';
-  if (rs.length) {
+  if (isFree(ds) && (rs.length || s)) {
+    const F = FREERUNS[ds];
+    h = rs.length ? rs.slice().reverse().map(r => '<div class="card"><div class="kicker">' + when + ' <span class="pill g">Gedaan</span><span>' + esc(F.title) + '</span></div><div class="big">' + esc(r.name) + '</div>' + runSummary(r) +
+        '<div class="btns" style="grid-template-columns:1fr"><button class="btn sec" data-act="' + esc(r.id) + '">Bekijk hartslag</button></div><div class="sm" style="margin-top:16px;font-weight:600">Hoe voelde het?</div>' + fbButtons(r) + '</div>').join('')
+      : freeCard(s, when);
+  } else if (rs.length) {
     const r = rs[0];
     h = '<div class="card"><div class="kicker">' + when + ' <span class="pill g">Gedaan</span>' + (s ? '<span>' + esc(s.title) + '</span>' : '') + '</div><div class="big">' + esc(r.name) + '</div>' + runSummary(r) +
         '<div class="sm" style="margin-top:16px;font-weight:600">Hoe voelde het?</div>' + fbButtons(r) + '</div>';
@@ -1043,6 +1066,7 @@ function renderDay() {
   }
   const bs = bikeOn(ds);
   if (bs) h += bikeCard(bs, h ? '' : when);
+  if (!h && inVac(ds)) h = '<div class="card"><div class="kicker">' + when + '</div><div class="big">Vakantie</div><p class="mute sm" style="margin:4px 0 0">Geen trainingen van ' + vacTxt(vacOf(ds)) + '. Geniet ervan.</p></div>';
   if (!h) h = '<div class="card"><div class="kicker">' + when + '</div><div class="big">Rustdag</div><p class="mute sm" style="margin:4px 0 0">Herstel hoort bij de training. Wandelen of fietsen mag, rustig aan.</p></div>';
   $('#dayCard').innerHTML = h;
   // feedback-vraag voor laatste run zonder gevoel
@@ -1052,20 +1076,20 @@ function renderDay() {
 
 function renderProgress() {
   const info = weekInfo(C.cur), wkS = WEEKS[ymd(C.cur)] || [];
-  const doneMin = weekly(D.runs,1)[0].min, planMin = wkS.filter(s => !s.skipped).reduce((a,s) => a+s.min, 0) || 1;
+  const doneMin = weekly(D.runs,1)[0].min, planMin = wkS.filter(s => !s.skipped).reduce((a,s) => a+s.min, 0);
   const bStart = blockStart(info), G = goalOn() && (info.goal || info.pre), P = G ? PHG : PH;
   let pDone = 0, pAll = 0;
   for (let i = 0; i < 8; i++) {
     const m = addDays(bStart, 7*i), ses = WEEKS[ymd(m)];
     if (ses && ses.length && m >= C.cur) { pAll += ses.filter(s => !s.skipped).length; pDone += ses.filter(s => status(s) === 'done').length; }
-    else { const runs = weekly(D.runs, wkDiff(C.cur, m)+1)[0].n; pAll += S.days.length; pDone += Math.min(runs, S.days.length); }
+    else { const runs = weekly(D.runs, wkDiff(C.cur, m)+1)[0].n; const n = plannedDays(m); pAll += n; pDone += Math.min(runs, n); }
   }
   $('#progCard').innerHTML =
     '<div class="prog"><h3>' + (info.pre ? 'Aanloop' : 'Week ' + (info.i+1) + ' van 8 · ' + info.ph.n) + '</h3><span class="mute sm">' + (info.pre ? 'start ' + fdate(ymd(bStart)) : G ? 'naar ' + kmFmt(S.goal.km) + ' km' : 'blok ' + info.block) + '</span></div>' +
     '<div class="phases">' + P.map((p,i) => '<i class="' + (info.pre ? '' : i < info.i ? 'done' : i === info.i ? 'cur' : '') + '" title="' + p.n + '"></i>').join('') + '</div>' +
     '<div class="phl"><span>Basis</span><span>Opbouw</span><span>' + (G ? 'Doel' : 'Test') + '</span></div>' +
-    '<div class="prog" style="margin:18px 0 8px"><span class="sm" style="font-weight:600">Deze week</span><span class="sm mute"><b class="num" style="color:var(--ink);font-size:16px">' + Math.round(doneMin) + '</b> / ' + planMin + ' min</span></div>' +
-    '<div class="bar"><i style="width:' + clamp(doneMin/planMin*100,0,100).toFixed(0) + '%"></i></div>' +
+    '<div class="prog" style="margin:18px 0 8px"><span class="sm" style="font-weight:600">Deze week</span><span class="sm mute"><b class="num" style="color:var(--ink);font-size:16px">' + Math.round(doneMin) + '</b>' + (planMin ? ' / ' + planMin : '') + ' min</span></div>' +
+    '<div class="bar"><i style="width:' + clamp(planMin ? doneMin/planMin*100 : doneMin ? 100 : 0,0,100).toFixed(0) + '%"></i></div>' +
     '<div class="prog" style="margin:14px 0 8px"><span class="sm" style="font-weight:600">Heel het blok</span><span class="sm mute"><b class="num" style="color:var(--ink);font-size:16px">' + pDone + '</b> / ' + pAll + ' runs</span></div>' +
     '<div class="bar"><i style="width:' + (pAll ? pDone/pAll*100 : 0).toFixed(0) + '%"></i></div>';
 }
@@ -1081,14 +1105,16 @@ function renderPlan() {
     const wi = weekInfo(m), ms = ymd(m), ses = WEEKS[ms] || [], cur = ms === ymd(C.cur), past = m < C.cur;
     const wr = weekly(D.runs, Math.max(1, wkDiff(C.cur, m)+1))[0];
     const bw = bikeWeek(m), bdots = bw.map(b => { const st = bikeStatus(b); return '<i class="mk ' + (st === 'plan' ? 'fb' : st) + ' sm"></i>'; }).join('');
-    const dots = (past ? Array.from({length: Math.max(S.days.length, wr.n)}, (_,j) => '<i class="mk ' + (j < wr.n ? 'done' : 'miss') + '"></i>').join('') : ses.map(s => '<i class="mk ' + mkClass(s) + '"></i>').join('')) + bdots;
+    const dots = (past ? Array.from({length: Math.max(plannedDays(m), wr.n)}, (_,j) => '<i class="mk ' + (j < wr.n ? 'done' : 'miss') + '"></i>').join('') : ses.map(s => '<i class="mk ' + mkClass(s) + '"></i>').join('')) + bdots;
     const bikeRows = bw.map(b => { const st = bikeStatus(b), r = ridesOn(b.date)[0]; return '<' + (r ? 'button data-act="' + esc(r.id) + '"' : 'div') + ' class="ses"><div class="r"><span class="t"><i class="dot" style="background:' + CAT.fiets.c + ';margin-right:6px"></i>' + esc(b.title) + ' · ' + b.w + ' W</span><span class="sm mute">' + b.min + ' min</span></div><div class="sm mute">' + fdate(b.date) + ' · gymfiets' + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : '') + '</div></' + (r ? 'button' : 'div') + '>'; }).join('');
     const right = past ? '<b>' + wr.km.toFixed(1) + ' km</b>gelopen' : '<b>' + ses.filter(s => !s.skipped).reduce((a,s)=>a+s.min,0) + ' min</b>' + (cur ? 'deze week' : 'gepland');
     let body = '';
     if (past) body = (wr.n ? D.runs.filter(r => { const d = parse(r.date); return d >= m && d < addDays(m,7); }).map(r => '<div class="run"><span>' + fdate(r.date) + ' · ' + esc(r.name) + '</span><b>' + r.km.toFixed(1) + ' km</b></div>').join('') : '<p class="empty sm">Geen runs.</p>') +
       (D.acts || []).filter(r => r.cat === 'fiets' && parse(r.date) >= m && parse(r.date) < addDays(m,7)).map(r => '<div class="run"><span>' + fdate(r.date) + ' · ' + esc(r.name) + '</span><b>' + Math.round(r.min) + ' min</b></div>').join('');
-    else body = ses.map(s => { const st = status(s); return '<button class="ses' + (s.skipped ? ' skipped' : '') + '" data-open="' + s.orig + '"><div class="r"><span class="t">' + esc(s.title) + (s.sub ? ' · ' + esc(s.sub) : '') + '</span><span class="sm mute">' + s.min + ' min</span></div><div class="sm mute">' + fdate(s.date) + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : st === 'skip' ? ' · overgeslagen' : '') + (s.moved ? ' · verplaatst' : '') + '</div>' + profile(s,'mini') + '</button>'; }).join('') + bikeRows;
-    const lk = wi.goal && !past && wi.i < 7 ? ' · lange run ' + kmFmt(ladderKm(wi.i)) + ' km' : wi.goal && wi.i === 7 ? ' · doelrun' : '';
+    else body = ses.map(s => { const st = status(s); if (s.type === 'Vrij') return '<div class="ses"><div class="r"><span class="t">' + esc(s.title) + ' · ' + esc(s.sub) + '</span></div><div class="sm mute">' + fdate(s.date) + ' · alleen hartslag' + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : '') + '</div></div>'; return '<button class="ses' + (s.skipped ? ' skipped' : '') + '" data-open="' + s.orig + '"><div class="r"><span class="t">' + esc(s.title) + (s.sub ? ' · ' + esc(s.sub) : '') + '</span><span class="sm mute">' + s.min + ' min</span></div><div class="sm mute">' + fdate(s.date) + (st === 'done' ? ' · gedaan' : st === 'miss' ? ' · gemist' : st === 'skip' ? ' · overgeslagen' : '') + (s.moved ? ' · verplaatst' : '') + '</div>' + profile(s,'mini') + '</button>'; }).join('') + bikeRows;
+    const vac = vacIn(m), longOff = !past && !ses.some(s => s.role === 'long');
+    if (vac) body += '<p class="empty sm">Vakantie van ' + vacTxt(vac) + ', geen trainingen.</p>';
+    const lk = longOff && vac ? ' · vakantie vanaf ' + fdate(vac.from) : wi.goal && !past && wi.i < 7 ? ' · lange run ' + kmFmt(ladderKm(wi.i)) + ' km' : wi.goal && wi.i === 7 ? ' · doelrun' : '';
     h += '<div class="wk' + (cur ? ' cur open' : '') + '"><button aria-expanded="' + cur + '"><div><h3>' + (wi.pre ? 'Deze week · Aanloop' : 'Week ' + (wi.i+1) + ' · ' + wi.ph.n) + '</h3><div class="sm mute">' + m.getDate() + ' ' + MON[m.getMonth()] + ' – ' + addDays(m,6).getDate() + ' ' + MON[addDays(m,6).getMonth()] + lk + '</div><div class="dots">' + dots + '</div></div><div class="right">' + right + '</div></button><div class="body">' + body + '</div></div>';
   }
   $('#weeks').innerHTML = h;
@@ -1163,6 +1189,7 @@ function agLabel(a) {
   return typeNl(a.type).split(' ')[0];
 }
 function planLabel(s) {
+  if (s.type === 'Vrij') return 'Vrij';
   if (s.type === 'Doel') return 'Doel ' + kmFmt(S.goal.km);
   if (s.type === 'Lang') return s.sub || 'Lang';
   if (s.type === 'Test') return '5k test';
@@ -1201,6 +1228,7 @@ function renderAgenda() {
     }
     const bs = bikeOn(ds);
     if (bs) { const st = bikeStatus(bs); if (st === 'plan') items.push('<span class="ev plan" style="color:' + CAT.fiets.c + '">Fiets ' + bs.min + "'</span>"); else if (st === 'miss') items.push('<span class="ev miss">Fiets ' + bs.min + "'</span>"); }
+    if (inVac(ds) && !items.length) items.push('<span class="ev" style="background:var(--surf);color:var(--mute)">Vrij</span>');
     const shown = items.slice(0, 3).join('') + (items.length > 3 ? '<span class="more">+' + (items.length - 3) + '</span>' : '');
     g += '<button class="cd' + (d.getMonth() !== mo ? ' out' : '') + (ds === today ? ' today' : '') + (ds === AGSEL ? ' sel' : '') + '" data-ag="' + ds + '" aria-label="' + DNL[d.getDay()] + ' ' + d.getDate() + ' ' + MONL[d.getMonth()] + '"><span class="n">' + d.getDate() + '</span>' + shown + '</button>';
   }
@@ -1226,6 +1254,7 @@ function actCard(a) {
     (sec.length ? '<p class="note">' + sec.join(' · ') + '</p>' : '') + '<span class="more-l">Alle details ›</span></button>';
 }
 function planCard(s) {
+  if (s.type === 'Vrij') return status(s) === 'done' ? '' : freeCard(s, '');
   const st = status(s), km = estKm(s), today = ymd(C.t);
   const pill = st === 'skip' ? '<span class="pill o">Overgeslagen</span>' : st === 'miss' ? '<span class="pill r">Gemist</span>' : st === 'done' ? '<span class="pill g">Gedaan</span>' : '<span class="pill">Gepland</span>';
   const canMove = st === 'plan' || (st === 'skip' && s.date >= today);
@@ -1240,7 +1269,7 @@ function openAgDay(ds) {
   const d = parse(ds), acts = AGLIST.filter(a => a.date === ds).sort((a,b) => a.time < b.time ? -1 : 1), s = sessionOn(ds);
   const bs = bikeOn(ds), showPlan = (s && status(s) !== 'done') || (bs && bikeStatus(bs) !== 'done');
   let body = acts.map(actCard).join('') + (s ? planCard(s) : '') + (bs && bikeStatus(bs) !== 'done' ? bikeCard(bs) : '');
-  if (!acts.length && !s && !bs) body = '<p class="mute">' + (ds > ymd(C.t) ? 'Niets gepland. Rustdag.' : 'Geen activiteiten op deze dag.') + '</p>';
+  if (!acts.length && !s && !bs) body = '<p class="mute">' + (inVac(ds) ? 'Vakantie, geen training.' : ds > ymd(C.t) ? 'Niets gepland. Rustdag.' : 'Geen activiteiten op deze dag.') + '</p>';
   openSheet(sheetHead(DNL[d.getDay()].replace(/^./, c => c.toUpperCase()) + ' ' + d.getDate() + ' ' + MONL[d.getMonth()], acts.length ? acts.length + (acts.length === 1 ? ' activiteit' : ' activiteiten') : showPlan ? 'Gepland' : 'Agenda') + body);
 }
 /* ========== detail van een gedane activiteit ========== */
@@ -1592,7 +1621,7 @@ function maxHr() {
 let PROV = 40;
 function provVdot(runs) {
   const cut = ymd(addDays(midnight(), -56)); let v = 0;
-  for (const r of runs) if (r.date >= cut && r.km >= 3 && r.min >= 12) v = Math.max(v, vdotOf(r.km*1000, r.min));
+  for (const r of runs) if (r.date >= cut && !isFree(r.date) && r.km >= 3 && r.min >= 12) v = Math.max(v, vdotOf(r.km*1000, r.min));
   const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
   if (m) v = Math.max(v, vdotOf(5000, (+m[1]*60 + +m[2])/60));
   return v ? clamp(v, 25, 85) : 40;
@@ -1716,6 +1745,7 @@ function blockStats(an, b) {
   return {t0: b.t0, t1: b.t1, m, sec, spk: m > 0 ? sec/(m/1000) : 0, hr: hrIn(an, b.t0 + 60, b.t1) ?? hrIn(an, b.t0, b.t1), kms};
 }
 function tplFor(date) {
+  if (isFree(date)) return null;
   const q = S.qplan ? S.qplan[date] : null;
   if (q && q.reps && q.on) return q;
   if (date === TEST5K.date) return {test: true, z: 'vo2', spk: TEST5K.sec/5, reps: 1, on: {m: 5000}, off: 0, wu: 420};
@@ -1853,7 +1883,8 @@ function evalRun(r, vd) {
   const an = anOf(r.id); if (!an || !an.t || an.t.length < 20 || !vd) return null;
   const tpl = tplFor(r.date), mhr = maxHr(), easyA = VD ? VD.easyAdj || 0 : 0, raw = [];
   let comp = null;
-  if (tpl && tpl.seq) {
+  if (isFree(r.date)) raw.push({kind:'main', z:'easy', spk: null, t0: an.t[0], t1: an.t[an.t.length-1], title: 'Vrije run'});
+  else if (tpl && tpl.seq) {
     const st = seqSteps(an, tpl), one = st.length === 1;
     st.forEach(x => raw.push({kind:'main', z: x.z, spk: x.spk, t0: x.t0, t1: x.t1, title: one ? (tpl.type === 'Lang' ? 'Lange duurloop' : tpl.type === 'Doel' ? 'Doelrun' : 'Rustige run') : ZT[x.z]}));
     const dAt = dAtFn(an), T = an.t, done = tpl.m ? dAt(T[T.length-1]) - dAt(T[0]) : movSec(an, T[0], T[T.length-1]), plan = tpl.m || tpl.sec;
@@ -1948,7 +1979,7 @@ function stepLine(s) {
 function vdAt(date) {
   const cut = ymd(addDays(parse(date), -56)); let v = 0;
   for (const r of D.runs) {
-    if (r.date >= date || r.date < cut) continue;
+    if (r.date >= date || r.date < cut || isFree(r.date)) continue;
     if (r.km >= 3 && r.min >= 12) v = Math.max(v, vdotOf(r.km*1000, r.min));
     const sg = segsOf(r); if (sg) for (const x of sg.blocks) if (x.m >= 3000 && x.sec >= 720) v = Math.max(v, vdotOf(x.m, x.sec/60));
   }
@@ -1961,17 +1992,21 @@ function analysisHtml(b) {
   RES = ev ? {id: b.id, b, ev, lg} : null;
   if (!ev || !ev.steps.length) return '';
   const e = ev.eff, eTile = tile('Bij dit tempo', e ? (e.diff > 0 ? '+' : '') + e.diff : '–', e ? (Math.abs(e.diff) < 5 ? 'slagen, normaal' : e.diff > 0 ? 'slagen boven normaal' : 'slagen onder normaal') : 'nog te weinig data', effColor(e && e.diff), 'var(--surf)', 'E');
-  let h = '<div class="dsec"><h3>Analyse <small>' + (ev.planned ? 'tegenover je plan' : 'geen plan voor deze run') + '</small></h3><div class="atiles">';
+  let h = '<div class="dsec"><h3>Analyse <small>' + (isFree(b.date) ? 'alleen hartslag' : ev.planned ? 'tegenover je plan' : 'geen plan voor deze run') + '</small></h3><div class="atiles">';
   if (ev.planned && ev.exec != null) {
     const B = sband(ev.exec), bT = ev.tempo != null ? sband(ev.tempo) : null, bH = ev.hart != null ? sband(ev.hart) : null;
     h += tile('Uitvoering', ev.exec, B.n, B.c, B.t, 'T') +
       tile('Tempo', ev.tempo ?? '–', ev.tempo == null ? 'geen doel' : dirTxt(ev.fastPct, ev.slowPct, 'te snel', 'te langzaam') || 'op tempo', bT ? bT.c : 'var(--mute)', bT ? bT.t : 'var(--surf)', 'T') +
       tile('Hartslag', ev.hart ?? '–', ev.hart == null ? (ev.mhr ? 'geen hartslag' : 'geen max bekend') : dirTxt(ev.highPct, ev.lowPct, 'te hoog', 'te laag') || 'in je zone', bH ? bH.c : 'var(--mute)', bH ? bH.t : 'var(--surf)', 'T') + eTile;
   } else {
+    if (isFree(b.date)) {
+      const pc = x => ev.mhr ? Math.round(x/ev.mhr*100) + '% van je max' : 'bpm', hs = (anOf(b.id).h || []).filter(x => x > 40), av = b.hr || mean(hs), mx = b.hrmax || (hs.length ? Math.max(...hs) : null);
+      h += tile('Gemiddeld', av ? Math.round(av) : '–', av ? pc(av) : 'geen hartslag', 'var(--ink)', 'var(--surf)', 'E') + tile('Hoogste', mx ? Math.round(mx) : '–', mx ? pc(mx) : 'geen hartslag', 'var(--ink)', 'var(--surf)', 'E');
+    }
     h += eTile + (ev.drift ? tile('Drift', String(ev.drift.pct).replace('.', ',') + '%', ev.drift.pct < 5 ? 'goed' : ev.drift.pct <= 10 ? 'matig' : 'hoog', ev.drift.pct < 5 ? 'var(--fris)' : ev.drift.pct <= 10 ? 'var(--letop)' : 'var(--moe)', 'var(--surf)', 'E') : '');
   }
   h += '</div><p class="sm" style="margin:10px 0 4px">' + esc(conclusion(ev)) + '</p>';
-  h += ev.steps.map((s, i) => { const c = s.score != null ? sband(s.score).c : effColor(s.eff && s.eff.diff);
+  if (!isFree(b.date)) h += ev.steps.map((s, i) => { const c = s.score != null ? sband(s.score).c : effColor(s.eff && s.eff.diff);
     return '<button class="rrow" data-res="' + i + '"><span class="rb" style="background:' + c + '">' + (s.score != null ? s.score : s.eff ? (s.eff.diff > 0 ? '+' : '') + s.eff.diff : '–') + '</span><span class="rtx"><b>' + esc(stepTitle(s)) + '</b><span>' + esc(stepLine(s)) + '</span></span><span class="chev">›</span></button>'; }).join('');
   return h + '</div>';
 }
@@ -1989,6 +2024,7 @@ function kmTable(s) {
     '<div class="xs mute" style="margin-top:6px">' + (spread >= 15 ? 'Je snelste en langzaamste km liggen ' + spread + ' s/km uit elkaar. Gelijkmatig lopen kost minder energie.' : 'Mooi gelijkmatig gelopen.') + '</div></div>';
 }
 function planEffect(ev, lg, r) {
+  if (isFree(r.date)) return 'Vrije run: telt niet mee voor je tempozones.';
   if (ev.isTest) return VD && VD.kind === 'block' && VD.from === r.date ? 'Deze test is nu de basis voor je zones.' : 'Een testloop telt mee als basis voor je zones.';
   if (lg && lg.before) return 'Deze training was vóór je huidige basis, dus telt niet meer mee voor je zones.';
   if (lg && lg.sig != null) {
@@ -2076,7 +2112,7 @@ function openMove(o) {
   const mon = monday(parse(s.orig)), today = ymd(C.t), taken = new Set(allSessions().filter(x => x.orig !== o).map(x => x.date));
   const hard = allSessions().filter(x => x.orig !== o && !x.skipped && (x.role === 'quality' || x.role === 'long')).map(x => x.date);
   const isHard = s.role === 'quality' || s.role === 'long';
-  const chips = Array.from({length:7}, (_,i) => { const d = addDays(mon,i), ds = ymd(d), dis = ds < today || taken.has(ds);
+  const chips = Array.from({length:7}, (_,i) => { const d = addDays(mon,i), ds = ymd(d), dis = ds < today || taken.has(ds) || inVac(ds);
     const near = isHard && hard.some(x => Math.abs(parse(x) - d) <= DAY*1.1);
     return '<button data-to="' + ds + '" data-o="' + o + '" data-near="' + (near ? 1 : 0) + '"' + (dis ? ' disabled' : '') + (ds === s.date ? ' style="border-color:var(--acc);color:var(--acc)"' : '') + '>' + DN[d.getDay()] + ' ' + d.getDate() + (near && !dis ? '<span class="xs" style="display:block;color:#a86c05;font-weight:600">zwaar ernaast</span>' : '') + '</button>'; }).join('');
   openSheet(sheetHead('Verplaats ' + esc(s.title.toLowerCase()), 'Nu op ' + fdate(s.date)) +
@@ -2179,7 +2215,7 @@ function bikeWeek(mon) {
   const n = Math.max(0, wkDiff(mon, monday(parse(from)))), info = weekInfo(mon);
   let min = Math.min(90, 50 + 5*n);
   if (info.ph && info.ph.n === 'Herstel') min = Math.max(30, Math.round(min*.75/5)*5);
-  const out = days.map(d => addDays(mon, (d + 6) % 7)).sort((a,b) => a - b).map(ymd).filter(ds => ds >= from).map(ds => {
+  const out = days.map(d => addDays(mon, (d + 6) % 7)).sort((a,b) => a - b).map(ymd).filter(ds => ds >= from && !inVac(ds)).map(ds => {
     const p = S.bplan[ds], keep = p && (ds < today || (ds === today && ridesOn(ds).length));
     return {date: ds, type: 'Fiets', title: 'Rustig fietsen', min: keep ? p.min : min, w: keep ? p.w : BK.w};
   });
