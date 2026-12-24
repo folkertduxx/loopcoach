@@ -550,7 +550,16 @@ function baseVdot(runs) {
   }
   const m = String(S.pr5k || '').trim().match(/^(\d{1,2}):(\d{2})$/);
   if (m) { const v = vdotOf(5000, (+m[1]*60 + +m[2])/60); if (!best || v >= best.v) best = {v, src: 'je 5 km-tijd van ' + S.pr5k, from: S.pr5kDate || null, kind: 'pr'}; }
+  best = withBest(best);
   return best ? {vd: clamp(best.v, 20, 85), src: best.src, from: best.from, kind: best.kind, est: best.kind === 'run'} : null;
+}
+// Je beste blok of test blijft bewaard (S.best). Na 8 weken telt hij per week 0,25 VDOT minder mee (ca. 1,5 s/km), tot 20 weken.
+// Zo zakken je zones geleidelijk, in plaats van in één keer op de dag dat de test uit de 8 weken valt.
+function withBest(best) {
+  if (S.demo || !S.apiKey) return best;
+  const worth = b => { const wk = (midnight() - parse(b.from)) / (7*DAY); return wk > 20 ? 0 : b.v - Math.max(0, wk - 8)*.25; };
+  if (best && best.kind === 'block' && best.from && (!S.best || !S.best.from || best.v >= worth(S.best))) S.best = {v: best.v, src: best.src, from: best.from, kind: best.kind};
+  return S.best && S.best.from && (!best || worth(S.best) > best.v) ? {...S.best, v: worth(S.best)} : best;
 }
 // Zones die meegroeien, pas bij een patroon (zoals Runna): na elke intervaltraining een plus, min of neutraal (zie signalOf).
 // Plus bij 2 van de laatste 3: +0,5 VDOT (ca. 3 s/km), min bij 2 van de laatste 3: -0,5. Hooguit eens per 14 dagen, totaal tussen -2 en +2.
@@ -898,6 +907,7 @@ function genWeek(mon, C, R) {
 /* ========== state ========== */
 let D, R, C, WEEKS = {}, SEL = ymd(midnight());
 function rebuild() {
+  const keep = D.failed ? JSON.stringify(S) : null;   // laden mislukt: onthoud niets van dit lege plan
   for (let pass = 0; pass < 2; pass++) {
     const before = JSON.stringify([S.qplan, S.eplan]);
     PROV = provVdot(D.runs);
@@ -927,6 +937,7 @@ function rebuild() {
     if (S.bplan[today] && !ridesOn(today).length && !wk.some(b => b.date === today)) delete S.bplan[today];   // vandaag geen fietsdag meer
     for (const d of Object.keys(S.bplan)) if (d < cut) delete S.bplan[d];
     BCACHE = {}; }
+  if (keep) S = JSON.parse(keep);
   save();
 }
 // rustige run, duurloop of doelrun: de stappen achter elkaar (zone, afstand of tijd, eventueel vast tempo)
@@ -979,6 +990,7 @@ async function push() {
 }
 async function autoPush(msg) {
   if (S.demo || !S.apiKey || !S.auto) { if (msg) toast(msg); return; }
+  if (D && D.failed) { toast((msg ? msg + '. ' : '') + 'Je data is niet geladen, dus er is niets naar Garmin gestuurd.'); return; }   // plan op lege data nooit versturen
   if (S.lastSig === sig(pushable())) { if (msg) toast(msg); return; }
   try { const r = await push(); toast((msg ? msg + ' · ' : '') + r.n + ' trainingen naar Garmin gestuurd'); renderPlan(); }
   catch(e) { showMsg(esc(e.message), 'err'); }
@@ -2432,7 +2444,8 @@ async function boot() {
     showMsg('Demo met voorbeelddata. Vul je API key in bij <b>Instellingen</b> voor je eigen data.');
   } else {
     $('#rlabel').textContent = 'Laden…';
-    try { D = await loadLive(); } catch(e) { D = {acts:[], runs:[], wellness:[], events:[]}; showMsg(esc(e.message), 'err'); }
+    try { D = await loadLive().catch(async () => { await new Promise(res => setTimeout(res, 2000)); return loadLive(); }); }   // mislukt: na 2 s nog één keer
+    catch(e) { D = {acts:[], runs:[], wellness:[], events:[], failed: true}; showMsg(esc(e.message), 'err'); }
   }
   rebuild(); renderAll(); showBanners();
   autoPush().catch(() => {}).then(() => analyzeRecent()).then(ch => { if (ch) { rebuild(); renderAll(); autoPush(); } }).catch(() => {});
